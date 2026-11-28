@@ -28,6 +28,7 @@ A API fica em `http://127.0.0.1:8765` e o banco padrão em `~/.autocar-sistema/a
 - `GET /api/users`: lista usuários sem senha, salt ou hash; exclusivo para administradores;
 - `POST /api/users`: cria usuário com senha protegida por PBKDF2; exclusivo para administradores;
 - `PUT /api/users/{id}`: atualiza perfil, permissões, mecânico e opcionalmente a senha; exclusivo para administradores;
+- `DELETE /api/users/{id}`: desativa logicamente o usuário, preservando histórico e vínculos; exclusivo para administradores;
 - `GET /api/state`
 - `PUT /api/state`
 - `GET /api/backup/sqlite`
@@ -36,6 +37,7 @@ A API fica em `http://127.0.0.1:8765` e o banco padrão em `~/.autocar-sistema/a
 - `POST /api/admin/clear`
 
 O gerenciamento de credenciais usa a API dedicada de usuários. Senhas, salts e hashes não fazem parte das respostas nem do snapshot geral. A senha exige pelo menos oito caracteres, logins são únicos e a API impede que o último administrador perca o acesso administrativo.
+O `DELETE` não remove fisicamente o registro: marca `active=0`, invalida os tokens existentes e impede novos logins. Não é permitido desativar o próprio usuário, o último administrador ativo ou repetir a desativação de uma conta já inativa.
 
 ## Ordens de serviço e orçamentos
 

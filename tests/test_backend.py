@@ -200,6 +200,13 @@ class BackendApiTests(unittest.TestCase):
         self.assertNotIn("password_hash", updated["item"])
         status, login, _ = self.request("/api/auth/login", "POST", {"login": "api.user", "password": "senha-nova-456"})
         self.assertEqual(status, 200, login)
+        status, disabled, _ = self.request(f"/api/users/{created['id']}", "DELETE", token=self.token)
+        self.assertEqual(status, 200, disabled)
+        self.assertEqual(disabled["mode"], "deactivated")
+        self.assertFalse(disabled["item"]["active"])
+        status, blocked, _ = self.request("/api/auth/login", "POST", {"login": "api.user", "password": "senha-nova-456"})
+        self.assertEqual(status, 401)
+        self.assertEqual(blocked["error"], "invalid_credentials")
 
     def test_dedicated_user_api_rejects_non_admin(self):
         status, login, _ = self.request("/api/auth/login", "POST", {"login": "joao.mendes", "password": "oficina123"})

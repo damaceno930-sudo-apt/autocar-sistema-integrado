@@ -121,7 +121,8 @@ class Database:
                     id INTEGER PRIMARY KEY, name TEXT NOT NULL, login TEXT NOT NULL UNIQUE,
                     password_salt TEXT NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL,
                     admin INTEGER NOT NULL DEFAULT 0, is_mechanic INTEGER NOT NULL DEFAULT 0,
-                    permissions_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                    permissions_json TEXT NOT NULL DEFAULT '[]', active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS audit_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, action TEXT NOT NULL,
@@ -300,6 +301,12 @@ class Database:
             if not self.conn.execute("SELECT 1 FROM migrations WHERE version=16").fetchone():
                 ensure_work_order_schema(self.conn)
                 self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(16, ?)", (now_iso(),))
+            if not self.conn.execute("SELECT 1 FROM migrations WHERE version=17").fetchone():
+                try:
+                    self.conn.execute("ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+                except sqlite3.OperationalError:
+                    pass
+                self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(17, ?)", (now_iso(),))
 
     def seed(self):
         stamp = now_iso()
@@ -316,7 +323,7 @@ class Database:
             ])
         for user_id, name, login, password, role, admin, mechanic, permissions in users:
             salt, digest = password_hash(password)
-            self.conn.execute("INSERT INTO users(id,name,login,password_salt,password_hash,role,admin,is_mechanic,permissions_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", (user_id, name, login, salt, digest, role, admin, mechanic, json_text(permissions), stamp, stamp))
+            self.conn.execute("INSERT INTO users(id,name,login,password_salt,password_hash,role,admin,is_mechanic,permissions_json,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (user_id, name, login, salt, digest, role, admin, mechanic, json_text(permissions), 1, stamp, stamp))
         initial_state = dict(DEFAULT_STATE)
         if production:
             initial_state = {**DEFAULT_STATE, "company": {field: "" for field in DEFAULT_COMPANY}, "clients": [], "orders": [], "inventory": [], "services": [], "suppliers": [], "sales": [], "financeEntries": []}
@@ -325,11 +332,11 @@ class Database:
         self.sync_relational(initial_state, stamp)
 
     def user(self, row) -> dict:
-        return {"id": row["id"], "name": row["name"], "login": row["login"], "role": row["role"], "admin": bool(row["admin"]), "isMechanic": bool(row["is_mechanic"]), "permissions": json.loads(row["permissions_json"] or "[]")}
+        return {"id": row["id"], "name": row["name"], "login": row["login"], "role": row["role"], "admin": bool(row["admin"]), "isMechanic": bool(row["is_mechanic"]), "active": bool(row["active"]), "permissions": json.loads(row["permissions_json"] or "[]")}
 
     def authenticate(self, login: str, password: str):
         row = self.conn.execute("SELECT * FROM users WHERE lower(login)=lower(?)", (login.strip(),)).fetchone()
-        if not row or not password_ok(password, row["password_salt"], row["password_hash"]):
+        if not row or not row["active"] or not password_ok(password, row["password_salt"], row["password_hash"]):
             return None
         user = self.user(row)
         self.audit(user["id"], "login", "auth", user["login"])
@@ -406,6 +413,27 @@ class Database:
         with self.conn:
             self.conn.execute(f"UPDATE users SET name=?,login=?,role=?,admin=?,is_mechanic=?,permissions_json=?,updated_at=?{password_fields} WHERE id=?", values)
             self.audit(actor["id"], "update", "user", str(user_id))
+        return self.user(self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
+
+    def deactivate_user(self, user_id: int, actor: dict) -> dict:
+        if not actor.get("admin"):
+            raise PermissionError("Apenas administradores podem desativar usuários.")
+        if int(user_id) == int(actor["id"]):
+            raise ValueError("Não é permitido desativar o próprio usuário.")
+        row = self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row:
+            raise ValueError("Usuário não encontrado.")
+        if not row["active"]:
+            raise ValueError("O usuário já está desativado.")
+        if row["admin"] and self.conn.execute("SELECT COUNT(*) FROM users WHERE admin=1 AND active=1").fetchone()[0] <= 1:
+            raise ValueError("O último administrador ativo não pode ser desativado.")
+        stamp = now_iso()
+        with self.conn:
+            self.conn.execute("UPDATE users SET active=0, updated_at=? WHERE id=?", (stamp, user_id))
+            for token, entry in list(TOKENS.items()):
+                if entry[0] == int(user_id):
+                    TOKENS.pop(token, None)
+            self.audit(actor["id"], "deactivate", "user", str(user_id))
         return self.user(self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
 
     def snapshot(self, current_user=None) -> dict:
@@ -1015,7 +1043,10 @@ class Handler(BaseHTTPRequestHandler):
             TOKENS.pop(token, None)
             return None
         row = DB.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
-        return DB.user(row) if row else None
+        if not row or not row["active"]:
+            TOKENS.pop(token, None)
+            return None
+        return DB.user(row)
 
     def require_user(self):
         user = self.current_user()
@@ -1504,6 +1535,18 @@ class Handler(BaseHTTPRequestHandler):
     @serialized_request
     def do_DELETE(self):
         parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/users/"):
+            user = self.require_user()
+            if not user: return
+            if not user["admin"]:
+                self.send_json(403, {"error": "forbidden", "message": "Apenas administradores podem desativar usuários."})
+                return
+            try:
+                user_id = int(parsed.path.rstrip("/").split("/")[-1])
+                self.send_json(200, {"item": DB.deactivate_user(user_id, user), "mode": "deactivated"})
+            except Exception as exc:
+                self.send_json(400, {"error": "bad_request", "message": str(exc)})
+            return
         if parsed.path.startswith("/api/finance/transactions/"):
             user = self.require_finance()
             if not user: return
