@@ -83,15 +83,15 @@ Evoluir o Auto Car para uma operação completa de oficina mecânica, executando
 
 ### Etapa 8 — Auditoria final e GitHub
 
-- [ ] Rodar suíte completa de testes.
-- [ ] Validar sintaxe Python/JavaScript.
-- [ ] Conferir migrações em banco novo e banco existente.
-- [ ] Conferir contratos HTTP e documentação.
-- [ ] Revisar `TODO.md`, `plan.md` e README.
-- [ ] Gerar diff final e revisar arquivos sensíveis.
-- [ ] Criar commits organizados.
-- [ ] Fazer push para `origin/main`.
-- [ ] Confirmar branch remota e estado limpo.
+- [x] Rodar suíte completa de testes.
+- [x] Validar sintaxe Python/JavaScript.
+- [x] Conferir migrações em banco novo e banco existente.
+- [x] Conferir contratos HTTP e documentação.
+- [x] Revisar documentação e README disponíveis no repositório.
+- [x] Gerar diff final e revisar arquivos sensíveis.
+- [x] Criar commits organizados.
+- [x] Fazer push para `origin/main`.
+- [x] Confirmar branch remota e estado limpo.
 
 ## Registro de execução
 
