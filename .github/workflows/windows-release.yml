@@ -33,6 +33,8 @@ jobs:
           npm ci
       - name: Build Windows packages
         shell: pwsh
+        env:
+          AUTOCAR_BUILD_PYTHON: python
         run: .\scripts\package-windows-release.ps1 -Architecture '${{ inputs.architecture }}'
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
