@@ -24,6 +24,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from backend.work_order_service import WorkOrderService, ensure_work_order_schema
+from backend.quote_service import QuoteService, ensure_quote_schema
+from backend.work_order_inspection_service import WorkOrderInspectionService, ensure_inspection_schema
+from backend.operations_service import OperationsService, ensure_operations_schema
+
 APP_NAME = "AutoCar Sistema Integrado"
 HOST = os.environ.get("AUTOCAR_HOST", "127.0.0.1")
 PORT = int(os.environ.get("AUTOCAR_PORT", "8765"))
@@ -270,6 +275,18 @@ class Database:
                 self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(7, ?)", (now_iso(),))
             if not self.conn.execute("SELECT 1 FROM migrations WHERE version=8").fetchone():
                 self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(8, ?)", (now_iso(),))
+            if not self.conn.execute("SELECT 1 FROM migrations WHERE version=9").fetchone():
+                ensure_work_order_schema(self.conn)
+                self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(9, ?)", (now_iso(),))
+            if not self.conn.execute("SELECT 1 FROM migrations WHERE version=10").fetchone():
+                ensure_quote_schema(self.conn)
+                self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(10, ?)", (now_iso(),))
+            if not self.conn.execute("SELECT 1 FROM migrations WHERE version=11").fetchone():
+                ensure_inspection_schema(self.conn)
+                self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(11, ?)", (now_iso(),))
+            if not self.conn.execute("SELECT 1 FROM migrations WHERE version=12").fetchone():
+                ensure_operations_schema(self.conn)
+                self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(12, ?)", (now_iso(),))
 
     def seed(self):
         stamp = now_iso()
@@ -942,11 +959,74 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return user
 
+    def require_orders(self):
+        user = self.require_user()
+        if user and not (user["admin"] or "orders" in user.get("permissions", [])):
+            self.send_json(403, {"error": "forbidden", "message": "Seu usuário não possui acesso às Ordens de Serviço."})
+            return None
+        return user
+
     @serialized_request
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/api/health":
-            self.send_json(200, {"ok": True, "app": APP_NAME, "schema": 8})
+            self.send_json(200, {"ok": True, "app": APP_NAME, "schema": 12})
+            return
+        if parsed.path == "/api/schedule":
+            user = self.require_orders()
+            if user:
+                query = parse_qs(parsed.query)
+                self.send_json(200, {"items": OperationsService(DB.conn).schedule_list((query.get("start") or [None])[0], (query.get("end") or [None])[0])})
+            return
+        if parsed.path == "/api/metrics":
+            user = self.require_user()
+            if user: self.send_json(200, {"metrics": OperationsService(DB.conn).metrics()})
+            return
+        if parsed.path.startswith("/api/vehicles/") and parsed.path.endswith("/history"):
+            user = self.require_orders()
+            if user:
+                vehicle_id = parsed.path.rstrip("/").split("/")[-2]
+                self.send_json(200, OperationsService(DB.conn).vehicle_history(vehicle_id))
+            return
+        if parsed.path.startswith("/api/appointments/"):
+            user = self.require_orders()
+            if user:
+                try: self.send_json(200, {"item": OperationsService(DB.conn).get_appointment(parsed.path.rstrip("/").split("/")[-1])})
+                except Exception as exc: self.send_json(404, {"error": "not_found", "message": str(exc)})
+            return
+        if parsed.path.startswith("/api/work-orders/") and parsed.path.endswith("/delivery"):
+            user = self.require_orders()
+            if user:
+                try: self.send_json(200, {"item": OperationsService(DB.conn).delivery(parsed.path.rstrip("/").split("/")[-2])})
+                except Exception as exc: self.send_json(404, {"error": "not_found", "message": str(exc)})
+            return
+        if parsed.path.startswith("/api/work-orders/") and parsed.path.endswith("/inspection"):
+            user = self.require_orders()
+            if user:
+                try:
+                    order_id = parsed.path.rstrip("/").split("/")[-2]
+                    inspection = WorkOrderInspectionService(DB.conn, DATA_HOME / "files").get(order_id)
+                    self.send_json(200, {"inspection": inspection})
+                except Exception as exc:
+                    self.send_json(404, {"error": "not_found", "message": str(exc)})
+            return
+        if parsed.path.startswith("/api/quotes/"):
+            user = self.require_orders()
+            if user:
+                try:
+                    quote_id = parsed.path.rstrip("/").split("/")[-1]
+                    self.send_json(200, {"item": QuoteService(DB.conn).get(quote_id)})
+                except Exception as exc:
+                    self.send_json(404, {"error": "not_found", "message": str(exc)})
+            return
+        if parsed.path.startswith("/api/work-orders/"):
+            user = self.require_orders()
+            if user:
+                try:
+                    order_id = parsed.path.rstrip("/").split("/")[-1]
+                    self.send_json(200, {"item": WorkOrderService(DB.conn).get(order_id)})
+                except Exception as exc:
+                    self.send_json(404, {"error": "not_found", "message": str(exc)})
             return
         if parsed.path.startswith("/api/inventory/physical-count/"):
             user = self.require_inventory()
@@ -1068,6 +1148,116 @@ class Handler(BaseHTTPRequestHandler):
                 return
             user = self.require_user()
             if not user: return
+            if parsed.path == "/api/schedule":
+                user = self.require_orders()
+                if user: self.send_json(201, {"item": OperationsService(DB.conn).create_appointment(user["id"], data)})
+                return
+            if parsed.path == "/api/appointments":
+                user = self.require_orders()
+                if user: self.send_json(201, {"item": OperationsService(DB.conn).create_appointment(user["id"], data)})
+                return
+            if parsed.path.startswith("/api/appointments/") and parsed.path.endswith("/transition"):
+                user = self.require_orders()
+                if user:
+                    appointment_id = parsed.path.rstrip("/").split("/")[-2]
+                    self.send_json(200, {"item": OperationsService(DB.conn).transition_appointment(appointment_id, user["id"], str(data.get("status") or "scheduled"), data)})
+                return
+            if parsed.path.startswith("/api/appointments/") and parsed.path.endswith("/convert"):
+                user = self.require_orders()
+                if user:
+                    appointment_id = parsed.path.rstrip("/").split("/")[-2]
+                    self.send_json(200, OperationsService(DB.conn).convert_appointment(appointment_id, user["id"]))
+                return
+            if parsed.path.startswith("/api/work-orders/") and parsed.path.endswith("/delivery"):
+                user = self.require_orders()
+                if user:
+                    order_id = parsed.path.rstrip("/").split("/")[-2]
+                    self.send_json(200, {"item": OperationsService(DB.conn).deliver(order_id, user["id"], data)})
+                return
+            if parsed.path.startswith("/api/work-orders/") and parsed.path.endswith("/warranties"):
+                user = self.require_orders()
+                if user:
+                    order_id = parsed.path.rstrip("/").split("/")[-2]
+                    self.send_json(201, {"item": OperationsService(DB.conn).create_warranty(user["id"], order_id, data)})
+                return
+            if parsed.path == "/api/maintenance-reminders":
+                user = self.require_orders()
+                if user: self.send_json(201, {"item": OperationsService(DB.conn).create_reminder(user["id"], data)})
+                return
+            if parsed.path.startswith("/api/work-orders/") and parsed.path.endswith("/checklist"):
+                user = self.require_orders()
+                if user:
+                    order_id = parsed.path.rstrip("/").split("/")[-2]
+                    result = WorkOrderInspectionService(DB.conn, DATA_HOME / "files").save_checklist(
+                        order_id, user["id"], data.get("checklist_type", "intake"), data.get("items") or []
+                    )
+                    self.send_json(200, {"inspection": result})
+                return
+            if parsed.path.startswith("/api/work-orders/") and parsed.path.endswith("/diagnosis"):
+                user = self.require_orders()
+                if user:
+                    order_id = parsed.path.rstrip("/").split("/")[-2]
+                    result = WorkOrderInspectionService(DB.conn, DATA_HOME / "files").save_diagnosis(order_id, user["id"], data)
+                    self.send_json(200, {"inspection": result})
+                return
+            if parsed.path.startswith("/api/work-orders/") and parsed.path.endswith("/attachments"):
+                user = self.require_orders()
+                if user:
+                    order_id = parsed.path.rstrip("/").split("/")[-2]
+                    result = WorkOrderInspectionService(DB.conn, DATA_HOME / "files").save_attachment(order_id, user["id"], data)
+                    self.send_json(201, {"inspection": result})
+                return
+            if parsed.path == "/api/quotes":
+                user = self.require_orders()
+                if user:
+                    payload_data = dict(data)
+                    item = QuoteService(DB.conn).create(**payload_data, actor_id=user["id"])
+                    self.send_json(201, {"item": item})
+                return
+            if parsed.path.startswith("/api/quotes/"):
+                user = self.require_orders()
+                if user:
+                    parts = parsed.path.rstrip("/").split("/")
+                    quote_id = parts[-2]
+                    quote_service = QuoteService(DB.conn)
+                    if parts[-1] == "send":
+                        item = quote_service.send(quote_id, user["id"])
+                    elif parts[-1] == "decide":
+                        item = quote_service.decide(
+                            quote_id, actor_id=user["id"],
+                            approved=bool(data.get("approved", False)),
+                            item_decisions=data.get("item_decisions"),
+                            reason=data.get("reason"),
+                        )
+                    elif parts[-1] == "convert":
+                        item = quote_service.convert(
+                            quote_id, actor_id=user["id"],
+                            mechanic_id=data.get("mechanic_id"),
+                        )
+                    else:
+                        self.send_json(404, {"error": "not_found"})
+                        return
+                    self.send_json(200, {"item": item})
+                return
+            if parsed.path == "/api/work-orders":
+                user = self.require_orders()
+                if user:
+                    item = WorkOrderService(DB.conn).create(**data, actor_id=user["id"])
+                    self.send_json(201, {"item": item})
+                return
+            if parsed.path.startswith("/api/work-orders/") and parsed.path.endswith("/transition"):
+                user = self.require_orders()
+                if user:
+                    order_id = parsed.path.rstrip("/").split("/")[-2]
+                    item = WorkOrderService(DB.conn).transition(
+                        order_id,
+                        to_status=data.get("to_status", data.get("status")),
+                        actor_id=user["id"],
+                        reason=data.get("reason"),
+                        notes=data.get("notes"),
+                    )
+                    self.send_json(200, {"item": item})
+                return
             if parsed.path == "/api/finance/transactions":
                 user = self.require_finance()
                 if user: self.send_json(201, {"item": DB.finance_create_transaction(data, user), "summary": DB.finance_summary()})

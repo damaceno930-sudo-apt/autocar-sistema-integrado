@@ -32,6 +32,46 @@ A API fica em `http://127.0.0.1:8765` e o banco padrão em `~/.autocar-sistema/a
 - `POST /api/backup/import`
 - `POST /api/admin/clear`
 
+## Ordens de serviço e orçamentos
+
+O fluxo operacional persistente de OS exige autenticação e a permissão `orders` ou acesso administrativo:
+
+- `POST /api/work-orders`: cria uma OS com cliente, veículo, itens e responsável;
+- `GET /api/work-orders/{id}`: consulta a OS, itens e histórico de status;
+- `POST /api/work-orders/{id}/transition`: executa uma transição válida; ao entrar em `in_progress`, baixa as peças planejadas em uma transação e registra o movimento de estoque;
+- `POST /api/quotes`: cria um orçamento;
+- `GET /api/quotes/{id}`: consulta orçamento e itens;
+- `POST /api/quotes/{id}/send`: envia o orçamento para aprovação;
+- `POST /api/quotes/{id}/decide`: aprova, aprova parcialmente ou recusa os itens;
+- `POST /api/quotes/{id}/convert`: converte os itens aprovados em uma nova OS.
+
+### Inspeção, diagnóstico e anexos da OS
+
+Os contratos abaixo usam a mesma autenticação e permissão `orders`:
+
+- `GET /api/work-orders/{id}/inspection`: retorna checklists, diagnósticos e metadados de anexos;
+- `POST /api/work-orders/{id}/checklist`: grava ou atualiza itens de checklist. O corpo contém `checklist_type` (`intake`, `delivery` ou `inspection`) e `items[]` com `item_code`, `item_label`, `result` (`ok`, `attention`, `damaged`, `not_checked` ou `not_applicable`) e observações opcionais;
+- `POST /api/work-orders/{id}/diagnosis`: registra reclamação, constatações, causa, solução, recomendações e `diagnostic_status`;
+- `POST /api/work-orders/{id}/attachments`: recebe `attachment_type`, `original_name`, `mime_type`, `description` e `content_base64`. O conteúdo é salvo em `AUTOCAR_DATA_DIR/files/work-orders/{id}` e somente o caminho relativo e os metadados são persistidos no SQLite.
+
+A migração SQLite versão 11 cria `work_order_checklists`, `work_order_diagnostics` e `work_order_attachments`. O upload é limitado a 10 MB, remove componentes de caminho do nome original e usa um identificador aleatório para o arquivo armazenado.
+
+A criação do orçamento não baixa estoque. A peça só é baixada quando a OS convertida entra em execução. Se faltar saldo em qualquer item, a mudança de status e todas as baixas são revertidas.
+
+## Agenda, entrega e pós-venda
+
+A migração SQLite 12 cria a capacidade operacional e exige a mesma autenticação e permissão `orders`:
+
+- `GET /api/schedule?start=ISO&end=ISO` e `POST /api/schedule`: consulta e cria agenda por mecânico/baia; intervalos sobrepostos são rejeitados;
+- `GET /api/appointments/{id}`, `POST /api/appointments/{id}/transition` e `POST /api/appointments/{id}/convert`: consulta, confirma/reagenda/marca no-show/cancela e converte em OS recebida;
+- `POST /api/work-orders/{id}/delivery` e `GET /api/work-orders/{id}/delivery`: registra termo de entrega, quilometragem, combustível, assinatura e estado financeiro, marcando a OS como entregue;
+- `POST /api/work-orders/{id}/warranties`: registra garantia de serviço ou peça;
+- `POST /api/maintenance-reminders`: registra lembrete de revisão/manutenção;
+- `GET /api/vehicles/{id}/history`: consolida OS e lembretes do veículo;
+- `GET /api/metrics`: retorna OS, faturamento, ticket médio, ciclo, agenda, no-shows e garantias ativas.
+
+Quando a tabela financeira está disponível, a entrega cria a conta a receber determinística `rec-os-{id}` com `order_id`; `INSERT OR IGNORE` torna a operação idempotente e evita duplicidade em reenvios. A baixa ou parcelamento posterior continua usando os endpoints financeiros existentes.
+
 ## CRUD financeiro
 
 O módulo financeiro exige administrador ou usuário com a permissão `finance`:

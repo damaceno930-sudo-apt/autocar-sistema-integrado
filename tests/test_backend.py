@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import sys
@@ -185,6 +186,110 @@ class BackendApiTests(unittest.TestCase):
         status, body, _ = self.request("/api/inventory/physical-count/inv-not-real")
         self.assertEqual(status, 401)
         self.assertEqual(body["error"], "unauthorized")
+
+    def test_work_order_api_creates_transitions_and_consumes_parts(self):
+        payload = {
+            "client_id": 1,
+            "vehicle_id": 101,
+            "mechanic_id": 2,
+            "status": "waiting_approval",
+            "customer_complaint": "Revisão preventiva",
+            "items": [
+                {
+                    "item_type": "service",
+                    "catalog_service_id": "svc-1",
+                    "description": "Revisão preventiva",
+                    "quantity": 1,
+                    "unit_price": 480,
+                },
+                {
+                    "item_type": "product",
+                    "stock_item_code": "FO-153",
+                    "description": "Filtro de óleo Tecfil",
+                    "quantity": 2,
+                    "unit": "pc",
+                    "unit_cost": 16.90,
+                    "unit_price": 28.50,
+                },
+            ],
+        }
+        status, created, _ = self.request("/api/work-orders", "POST", payload, self.token)
+        self.assertEqual(status, 201, created)
+        order_id = created["item"]["id"]
+        self.assertEqual(created["item"]["status"], "waiting_approval")
+        self.assertEqual(created["item"]["total"], 537.0)
+
+        for next_status in ("approved", "received", "diagnosis", "in_progress"):
+            status, response, _ = self.request(
+                f"/api/work-orders/{order_id}/transition",
+                "POST",
+                {"to_status": next_status},
+                self.token,
+            )
+            self.assertEqual(status, 200, response)
+        self.assertEqual(response["item"]["status"], "in_progress")
+        self.assertEqual(
+            backend.DB.conn.execute("SELECT stock FROM stock_items WHERE code='FO-153'").fetchone()[0],
+            16,
+        )
+
+        status, retrieved, _ = self.request(f"/api/work-orders/{order_id}", token=self.token)
+        self.assertEqual(status, 200, retrieved)
+        self.assertEqual(retrieved["item"]["status_history"][-1]["to_status"], "in_progress")
+        self.assertEqual(
+            retrieved["item"]["items"][1]["status"],
+            "consumed",
+        )
+
+    def test_quote_api_approves_and_converts_to_work_order(self):
+        payload = {
+            "client_id": 1,
+            "vehicle_id": 101,
+            "items": [
+                {
+                    "item_type": "service",
+                    "catalog_service_id": "svc-1",
+                    "description": "Revisão preventiva",
+                    "quantity": 1,
+                    "unit_price": 480,
+                }
+            ],
+        }
+        status, created, _ = self.request("/api/quotes", "POST", payload, self.token)
+        self.assertEqual(status, 201, created)
+        quote_id = created["item"]["id"]
+        status, sent, _ = self.request(f"/api/quotes/{quote_id}/send", "POST", {}, self.token)
+        self.assertEqual(status, 200, sent)
+        status, decided, _ = self.request(
+            f"/api/quotes/{quote_id}/decide", "POST", {"approved": True}, self.token
+        )
+        self.assertEqual(status, 200, decided)
+        self.assertEqual(decided["item"]["status"], "approved")
+        status, converted, _ = self.request(
+            f"/api/quotes/{quote_id}/convert", "POST", {"mechanic_id": 2}, self.token
+        )
+        self.assertEqual(status, 200, converted)
+        self.assertEqual(converted["item"]["status"], "approved")
+        status, retrieved, _ = self.request(f"/api/quotes/{quote_id}", token=self.token)
+        self.assertEqual(status, 200, retrieved)
+        self.assertEqual(retrieved["item"]["status"], "converted")
+
+    def test_work_order_inspection_endpoints_persist_checklist_diagnosis_and_attachment(self):
+        payload = {"client_id": 1, "vehicle_id": 101, "mechanic_id": 2, "status": "draft", "items": [{"item_type": "service", "catalog_service_id": "svc-1", "description": "Revisão preventiva", "quantity": 1, "unit_price": 480}]}
+        status, created, _ = self.request("/api/work-orders", "POST", payload, self.token)
+        self.assertEqual(status, 201, created)
+        order_id = created["item"]["id"]
+        status, result, _ = self.request(f"/api/work-orders/{order_id}/checklist", "POST", {"checklist_type": "intake", "items": [{"item_code": "fuel", "item_label": "Nível de combustível", "result": "attention", "notes": "Meio tanque"}]}, self.token)
+        self.assertEqual(status, 200, result)
+        status, result, _ = self.request(f"/api/work-orders/{order_id}/diagnosis", "POST", {"complaint": "Revisão", "findings": "Itens dentro do plano", "solution": "Executar manutenção", "diagnostic_status": "completed"}, self.token)
+        self.assertEqual(status, 200, result)
+        status, result, _ = self.request(f"/api/work-orders/{order_id}/attachments", "POST", {"attachment_type": "document", "original_name": "check.txt", "mime_type": "text/plain", "content_base64": base64.b64encode(b"check").decode()}, self.token)
+        self.assertEqual(status, 201, result)
+        status, inspection, _ = self.request(f"/api/work-orders/{order_id}/inspection", token=self.token)
+        self.assertEqual(status, 200, inspection)
+        self.assertEqual(len(inspection["inspection"]["checklists"]), 1)
+        self.assertEqual(len(inspection["inspection"]["diagnostics"]), 1)
+        self.assertEqual(len(inspection["inspection"]["attachments"]), 1)
 
 
 if __name__ == "__main__":
