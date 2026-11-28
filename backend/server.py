@@ -470,6 +470,19 @@ class Database:
             self.audit(actor["id"], "deactivate", "user", str(user_id))
         return self.user(self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
 
+    def reactivate_user(self, user_id: int, actor: dict) -> dict:
+        if not actor.get("admin"):
+            raise PermissionError("Apenas administradores podem reativar usuários.")
+        row = self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row:
+            raise ValueError("Usuário não encontrado.")
+        if row["active"]:
+            raise ValueError("O usuário já está ativo.")
+        with self.conn:
+            self.conn.execute("UPDATE users SET active=1, updated_at=? WHERE id=?", (now_iso(), user_id))
+            self.audit(actor["id"], "reactivate", "user", str(user_id))
+        return self.user(self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
+
     def snapshot(self, current_user=None) -> dict:
         result = {row["key"]: json.loads(row["value"]) for row in self.conn.execute("SELECT key,value FROM app_state")}
         result["users"] = self.all_users()
@@ -1314,6 +1327,13 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 user_id = int(parsed.path.rstrip("/").split("/")[-2])
                 self.send_json(200, {"item": DB.reset_password(user_id, str(data.get("newPassword") or ""), user)})
+                return
+            if parsed.path.startswith("/api/users/") and parsed.path.endswith("/reactivate"):
+                if not user["admin"]:
+                    self.send_json(403, {"error": "forbidden", "message": "Apenas administradores podem reativar usuários."})
+                    return
+                user_id = int(parsed.path.rstrip("/").split("/")[-2])
+                self.send_json(200, {"item": DB.reactivate_user(user_id, user), "mode": "reactivated"})
                 return
             if parsed.path == "/api/users":
                 if not user["admin"]:

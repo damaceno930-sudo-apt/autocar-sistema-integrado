@@ -31,6 +31,7 @@ A API fica em `http://127.0.0.1:8765` e o banco padrão em `~/.autocar-sistema/a
 - `DELETE /api/users/{id}`: desativa logicamente o usuário, preservando histórico e vínculos; exclusivo para administradores;
 - `POST /api/auth/change-password`: troca a senha do usuário autenticado informando a senha atual;
 - `POST /api/users/{id}/password-reset`: redefine a senha por administrador, invalida sessões e exige nova troca no próximo login;
+- `POST /api/users/{id}/reactivate`: reativa uma conta desativada; exclusivo para administradores;
 - `GET /api/state`
 - `PUT /api/state`
 - `GET /api/backup/sqlite`

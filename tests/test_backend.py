@@ -207,6 +207,12 @@ class BackendApiTests(unittest.TestCase):
         status, blocked, _ = self.request("/api/auth/login", "POST", {"login": "api.user", "password": "senha-nova-456"})
         self.assertEqual(status, 401)
         self.assertEqual(blocked["error"], "invalid_credentials")
+        status, reactivated, _ = self.request(f"/api/users/{created['id']}/reactivate", "POST", token=self.token)
+        self.assertEqual(status, 200, reactivated)
+        self.assertEqual(reactivated["mode"], "reactivated")
+        self.assertTrue(reactivated["item"]["active"])
+        status, restored, _ = self.request("/api/auth/login", "POST", {"login": "api.user", "password": "senha-nova-456"})
+        self.assertEqual(status, 200, restored)
 
     def test_dedicated_user_api_rejects_non_admin(self):
         status, login, _ = self.request("/api/auth/login", "POST", {"login": "joao.mendes", "password": "oficina123"})
