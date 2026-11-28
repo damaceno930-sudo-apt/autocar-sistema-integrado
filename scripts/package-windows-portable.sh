@@ -13,7 +13,7 @@ if [[ ! -f backend/bin/autocar-backend.exe ]]; then
   exit 1
 fi
 
-npx electron-packager . "$PRODUCT_NAME" \
+npx --no-install @electron/packager . "$PRODUCT_NAME" \
   --platform=win32 \
   --arch=x64 \
   --out=release \

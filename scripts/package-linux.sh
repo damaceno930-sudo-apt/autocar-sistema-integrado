@@ -19,7 +19,7 @@ case "$ARCH" in
   armhf) ELECTRON_ARCH="armv7l" ;;
   *) echo "Arquitetura Debian não suportada: $ARCH" >&2; exit 1 ;;
 esac
-npx electron-packager . "$PRODUCT_NAME" --platform=linux --arch="$ELECTRON_ARCH" --out=release --overwrite --asar.unpackDir=backend --electron-version=22.3.27 --app-version="$VERSION" --prune=true --ignore='^/(release|node_modules|scripts)(/|$)'
+npx --no-install @electron/packager . "$PRODUCT_NAME" --platform=linux --arch="$ELECTRON_ARCH" --out=release --overwrite --asar.unpackDir=backend --electron-version=22.3.27 --app-version="$VERSION" --prune=true --ignore='^/(release|node_modules|scripts)(/|$)'
 
 APP_DIR="$ROOT_DIR/release/AutoCar Sistema Integrado-linux-$ELECTRON_ARCH"
 if [[ -z "$APP_DIR" || ! -d "$APP_DIR" ]]; then

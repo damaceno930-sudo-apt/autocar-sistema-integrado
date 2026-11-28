@@ -117,7 +117,7 @@ O módulo financeiro exige administrador ou usuário com a permissão `finance`:
 - `GET /api/finance/report?startDate=AAAA-MM-DD&endDate=AAAA-MM-DD`: relatório de fluxo de caixa, receitas/despesas, categorias, pendências e consolidação diária.
 - `GET /api/inventory/movements?limit=100`: histórico de entradas, saídas, devoluções e ajustes físicos.
 - `POST /api/inventory/adjust`: ajustar o saldo físico de um item, registrando motivo, usuário e saldo anterior/novo.
-- `POST /api/inventory/physical-count`: conferir vários itens em lote, calcular divergências e ajustar automaticamente os saldos, criando uma movimentação auditada para cada item alterado; cada item e a sessão completa são persistidos.
+- `POST /api/inventory/physical-count`: contrato legado de conferência em lote; calcula divergências e cria uma sessão em rascunho. O saldo só é ajustado após envio e aprovação por outro usuário autorizado.
 - `GET /api/inventory/physical-count/{sessionId}`: recuperar comprovante de inventário com saldos, diferenças, valores e responsável.
 - `GET /api/inventory/report?startDate=AAAA-MM-DD&endDate=AAAA-MM-DD`: relatório de entradas, consumo, ajustes, valor armazenado, giro, cobertura e curva ABC.
 
