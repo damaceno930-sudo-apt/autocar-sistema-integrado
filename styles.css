@@ -237,6 +237,8 @@ form { padding: 20px 24px 24px; }
 .field input:focus, .field select:focus, .field textarea:focus { border-color: rgba(255,122,26,.65); box-shadow: 0 0 0 3px rgba(255,122,26,.09); }
 .field input::placeholder, .field textarea::placeholder { color: #526c7e; }
 .modal-footer { display: flex; justify-content: flex-end; gap: 9px; padding-top: 20px; margin-top: 19px; border-top: 1px solid var(--line); }
+.modal-description { margin: 0 24px -2px; color: var(--slate-400); font-size: 11px; line-height: 1.5; }
+.form-error { min-height: 17px; margin-top: 12px; color: var(--red); font-size: 10px; line-height: 1.4; }
 .toast-region { position: fixed; z-index: 40; right: 25px; bottom: 25px; display: flex; flex-direction: column; gap: 9px; }
 .toast { display: flex; align-items: center; gap: 10px; min-width: 280px; padding: 12px 14px; border: 1px solid rgba(72,213,151,.32); border-radius: 11px; background: #102d32; color: var(--slate-300); box-shadow: var(--shadow); animation: toast-in .25s ease-out; font-size: 11px; }
 .toast svg { width: 18px; height: 18px; fill: none; stroke: var(--green); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }

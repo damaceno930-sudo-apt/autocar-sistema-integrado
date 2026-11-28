@@ -57,6 +57,7 @@ const state = {
   financeSummary: null,
   financeData: { transactions: [], receivables: [], payables: [], movements: [], commissions: [] },
   financeReport: null,
+  passwordResetUserId: null,
   operationsMetrics: null,
   settingsTab: 'company',
   company: { legalName: 'Auto Service Prime Serviços Automotivos Ltda.', tradeName: 'Auto Service Prime', document: '12.345.678/0001-90', phone: '(11) 3333-9090', email: 'contato@autoserviceprime.local', address: 'Av. das Oficinas, 500 • Vila Mariana • São Paulo/SP', city: 'São Paulo', state: 'SP', zip: '04100-000', taxRegime: 'Simples Nacional' },
@@ -298,6 +299,7 @@ function login(user) {
   updateSessionUI();
   renderView();
   showToast(`Olá, ${user.name.split(' ')[0]}. Acesso liberado.`);
+  if (user.mustChangePassword) setTimeout(() => openPasswordModal(true), 120);
 }
 async function loginWithBackend(loginValue, password) {
   const result = await apiRequest('/auth/login', { method: 'POST', body: { login: loginValue, password } });
@@ -447,7 +449,7 @@ function renderReports() {
 function renderSettings() {
   const tabs = `<div class="settings-tabs"><button class="settings-tab ${state.settingsTab === 'company' ? 'active' : ''}" data-settings-tab="company">${icon('settings')} Empresa</button><button class="settings-tab ${state.settingsTab === 'users' ? 'active' : ''}" data-settings-tab="users">${icon('users')} Usuários e permissões</button><button class="settings-tab ${state.settingsTab === 'mechanics' ? 'active' : ''}" data-settings-tab="mechanics">${icon('wrench')} Mecânicos</button><button class="settings-tab ${state.settingsTab === 'data' ? 'active' : ''}" data-settings-tab="data">${icon('database')} Dados e backup</button></div>`;
   const company = `<section class="panel settings-form-panel"><div class="settings-panel-heading"><div><span class="eyebrow">Cadastro da empresa</span><h2>Dados da prestadora</h2><p>Estas informações serão usadas nas OS, orçamentos e relatórios.</p></div><span class="status-pill ${state.company.legalName ? 'done' : 'waiting'}">${state.company.legalName ? 'Cadastro preenchido' : 'Configuração inicial'}</span></div><form id="company-form"><div class="form-grid"><label class="field field-span-2"><span>Razão social</span><input name="legalName" required value="${esc(state.company.legalName)}" /></label><label class="field"><span>Nome fantasia</span><input name="tradeName" required value="${esc(state.company.tradeName)}" /></label><label class="field"><span>CPF / CNPJ</span><input name="document" required value="${esc(state.company.document)}" /></label><label class="field"><span>Telefone</span><input name="phone" required value="${esc(state.company.phone)}" /></label><label class="field"><span>E-mail</span><input name="email" type="email" required value="${esc(state.company.email)}" /></label><label class="field field-span-2"><span>Endereço completo</span><input name="address" required value="${esc(state.company.address)}" /></label><label class="field"><span>Cidade</span><input name="city" required value="${esc(state.company.city)}" /></label><label class="field"><span>UF</span><input name="state" required maxlength="2" value="${esc(state.company.state)}" /></label><label class="field"><span>CEP</span><input name="zip" required value="${esc(state.company.zip)}" /></label><label class="field"><span>Regime tributário</span><select name="taxRegime"><option ${state.company.taxRegime === 'Simples Nacional' ? 'selected' : ''}>Simples Nacional</option><option ${state.company.taxRegime === 'Lucro Presumido' ? 'selected' : ''}>Lucro Presumido</option><option ${state.company.taxRegime === 'Lucro Real' ? 'selected' : ''}>Lucro Real</option><option ${state.company.taxRegime === 'MEI' ? 'selected' : ''}>MEI</option></select></label></div><div class="company-output-preview"><span class="eyebrow">Cabeçalho dos documentos</span><strong>${esc(state.company.tradeName || 'Nome da empresa')}</strong><small>${esc(state.company.legalName || 'Razão social')} • ${esc(state.company.document || 'CNPJ')} • ${esc(state.company.phone || 'Telefone')}</small><small>${esc(state.company.address || 'Endereço')}</small></div><div class="modal-footer"><button type="submit" class="button button-primary">${icon('check')} Salvar dados da empresa</button></div></form></section>`;
-  const users = `<section class="panel table-panel" style="margin-top:0">${panelHeader('Acessos da equipe', 'Cada login possui permissões próprias dentro do mesmo sistema.', '<button class="button button-primary" data-action="new-user">'+icon('plus')+' Novo login</button>')}<div class="table-wrap"><table><thead><tr><th>Usuário</th><th>Login</th><th>Perfil</th><th>Módulos liberados</th><th>Status</th><th></th></tr></thead><tbody>${state.users.map((user) => `<tr><td><div class="cell-primary"><span class="user-row-avatar">${initials(user.name)}</span><div>${esc(user.name)}<span class="cell-secondary">ID ${String(user.id).padStart(3, '0')}</span></div></div></td><td>${esc(user.login)}</td><td><span class="role-label">${esc(user.role)}<small>${user.admin ? 'Acesso administrativo total' : 'Permissões personalizadas'}</small></span></td><td><div class="permission-list">${user.admin ? '<span class="permission-chip admin">Todos os módulos</span>' : user.permissions.map((permission) => `<span class="permission-chip">${esc(permissionLabel(permission))}</span>`).join('')}</div></td><td>${statusPill(user.active === false ? 'late' : 'done', user.active === false ? 'Desativado' : 'Ativo')}</td><td>${user.active !== false && !user.admin ? `<button class="button button-danger compact-button" data-deactivate-user="${user.id}">Desativar</button>` : ''}</td></tr>`).join('')}</tbody></table></div></section>`;
+  const users = `<section class="panel table-panel" style="margin-top:0">${panelHeader('Acessos da equipe', 'Cada login possui permissões próprias dentro do mesmo sistema.', '<button class="button button-primary" data-action="new-user">'+icon('plus')+' Novo login</button>')}<div class="table-wrap"><table><thead><tr><th>Usuário</th><th>Login</th><th>Perfil</th><th>Módulos liberados</th><th>Status</th><th></th></tr></thead><tbody>${state.users.map((user) => `<tr><td><div class="cell-primary"><span class="user-row-avatar">${initials(user.name)}</span><div>${esc(user.name)}<span class="cell-secondary">ID ${String(user.id).padStart(3, '0')}</span></div></div></td><td>${esc(user.login)}</td><td><span class="role-label">${esc(user.role)}<small>${user.admin ? 'Acesso administrativo total' : 'Permissões personalizadas'}</small></span></td><td><div class="permission-list">${user.admin ? '<span class="permission-chip admin">Todos os módulos</span>' : user.permissions.map((permission) => `<span class="permission-chip">${esc(permissionLabel(permission))}</span>`).join('')}</div></td><td>${statusPill(user.active === false ? 'late' : 'done', user.active === false ? 'Desativado' : 'Ativo')}</td><td>${user.active !== false && !user.admin ? `<button class="button button-ghost compact-button" data-reset-password-user="${user.id}">Redefinir senha</button> <button class="button button-danger compact-button" data-deactivate-user="${user.id}">Desativar</button>` : ''}</td></tr>`).join('')}</tbody></table></div></section>`;
   const mechanics = `<section class="panel table-panel" style="margin-top:0">${panelHeader('Equipe mecânica', 'Marque quais usuários podem ser indicados como responsáveis técnicos nas OS.')}<div class="mechanic-list">${state.users.map((user) => `<div class="mechanic-row"><div class="cell-primary"><span class="user-row-avatar">${initials(user.name)}</span><div><strong>${esc(user.name)}</strong><span class="cell-secondary">${esc(user.role)} • ${esc(user.login)}</span></div></div><label class="mechanic-toggle"><input type="checkbox" data-toggle-mechanic="${user.id}" ${user.isMechanic ? 'checked' : ''} ${user.admin || !state.currentUser?.admin ? 'disabled' : ''} /><span>${user.isMechanic ? 'Mecânico habilitado' : 'Não é mecânico'}</span></label></div>`).join('')}</div><div class="access-note">${icon('wrench')}<span>Somente usuários marcados como mecânicos aparecerão na seleção de responsável das novas OS e vendas.</span></div></section>`;
   const data = `<section class="data-settings-grid"><article class="panel">${panelHeader('Importar e exportar dados', 'Formatos previstos para migração e backup local.')}<div class="data-actions"><button class="quick-action" data-action="export-sqlite">${icon('database')} Exportar banco SQLite <span>→</span></button><button class="quick-action" data-action="export-csv">${icon('receipt')} Exportar tabelas CSV <span>→</span></button><button class="quick-action" data-action="export-json">${icon('clipboard')} Exportar estrutura JSON <span>→</span></button><button class="quick-action" data-action="import-data">${icon('arrow')} Importar SQLite, CSV ou JSON <span>→</span></button><input id="import-data-file" type="file" accept=".sqlite,.db,.csv,.json,application/json,text/csv" hidden /></div><div class="access-note">${icon('database')}<span>O fluxo definitivo usará o banco SQLite local. CSV e JSON ficam disponíveis para intercâmbio de tabelas e migração.</span></div></article><article class="panel danger-panel">${panelHeader('Limpeza completa do sistema', 'Apaga os dados operacionais para iniciar um novo cadastro.')}<p>Remove clientes, veículos, ordens, estoque, serviços cadastrados e usuários não administradores. O login administrador permanece para permitir a configuração inicial.</p><button class="button button-danger" data-action="clear-data">${icon('alert')} Limpar todos os dados</button></article></section>`;
   const content = state.settingsTab === 'company' ? company : state.settingsTab === 'users' ? users : state.settingsTab === 'mechanics' ? mechanics : data;
@@ -547,6 +549,33 @@ function openUserModal() {
   renderIcons();
 }
 function closeUserModal() { const modal = document.getElementById('user-modal-backdrop'); modal.classList.remove('is-open'); modal.setAttribute('aria-hidden', 'true'); }
+function openPasswordModal(required = false) {
+  const modal = document.getElementById('password-modal-backdrop');
+  const form = document.getElementById('password-form'); form.reset();
+  modal.dataset.required = required ? 'true' : 'false';
+  document.getElementById('password-modal-eyebrow').textContent = required ? 'Ação necessária' : 'Acesso seguro';
+  document.getElementById('password-modal-title').textContent = required ? 'Atualize sua senha' : 'Trocar senha';
+  document.getElementById('password-modal-description').textContent = required ? 'Por segurança, você precisa definir uma nova senha antes de continuar usando o sistema.' : 'Informe sua senha atual e escolha uma nova senha.';
+  document.getElementById('current-password-field').style.display = required ? 'none' : '';
+  document.querySelector('#current-password-field input').required = !required;
+  document.getElementById('password-cancel-button').style.display = required ? 'none' : '';
+  document.getElementById('password-modal-close').style.display = required ? 'none' : '';
+  document.getElementById('password-logout-button').style.display = required ? '' : 'none';
+  document.getElementById('password-form-error').textContent = '';
+  modal.classList.add('is-open'); modal.setAttribute('aria-hidden', 'false');
+  setTimeout(() => modal.querySelector('input:not([type="hidden"])')?.focus(), 50);
+}
+function closePasswordModal() { const modal = document.getElementById('password-modal-backdrop'); if (modal.dataset.required === 'true') return; modal.classList.remove('is-open'); modal.setAttribute('aria-hidden', 'true'); }
+function openResetPasswordModal(userId) {
+  if (!state.currentUser?.admin) { showToast('Apenas administradores podem redefinir senhas.', 'error'); return; }
+  const user = state.users.find((item) => String(item.id) === String(userId)); if (!user) return;
+  state.passwordResetUserId = Number(userId); document.getElementById('reset-password-form').reset();
+  document.getElementById('reset-password-description').textContent = `Defina uma senha temporária para ${user.name}. O usuário deverá trocá-la no próximo login.`;
+  document.getElementById('reset-password-form-error').textContent = '';
+  const modal = document.getElementById('reset-password-modal-backdrop'); modal.classList.add('is-open'); modal.setAttribute('aria-hidden', 'false');
+  setTimeout(() => modal.querySelector('input')?.focus(), 50);
+}
+function closeResetPasswordModal() { const modal = document.getElementById('reset-password-modal-backdrop'); modal.classList.remove('is-open'); modal.setAttribute('aria-hidden', 'true'); state.passwordResetUserId = null; }
 function openStockModal() {
   document.getElementById('stock-unit-select').innerHTML = state.units.map((unit) => `<option value="${esc(unit)}">${esc(unit)}</option>`).join('');
   const modal = document.getElementById('stock-modal-backdrop');
@@ -721,6 +750,9 @@ function bindEvents() {
     const settleButton = event.target.closest('[data-finance-settle]');
     if (settleButton) { settleFinanceAccount(settleButton.dataset.financeSettle, settleButton.dataset.financeKind); return; }
     if (event.target.closest('[data-action="new-user"]')) { if (!state.currentUser?.admin) { showToast('Apenas o administrador pode criar novos logins.', 'error'); return; } openUserModal(); return; }
+    if (event.target.closest('[data-action="user-menu"]')) { openPasswordModal(false); return; }
+    const resetPasswordButton = event.target.closest('[data-reset-password-user]');
+    if (resetPasswordButton) { openResetPasswordModal(resetPasswordButton.dataset.resetPasswordUser); return; }
     const deactivateButton = event.target.closest('[data-deactivate-user]');
     if (deactivateButton) { deactivateUser(deactivateButton.dataset.deactivateUser); return; }
     if (event.target.closest('[data-action="new-stock"]')) { openStockModal(); return; }
@@ -761,6 +793,8 @@ function bindEvents() {
     if (orderAction) { completeOrder(orderAction.dataset.orderId); return; }
     if (event.target.closest('[data-close-modal]') || event.target.id === 'modal-backdrop') closeModal();
     if (event.target.closest('[data-close-user-modal]') || event.target.id === 'user-modal-backdrop') closeUserModal();
+    if (event.target.closest('[data-close-password-modal]') || event.target.id === 'password-modal-backdrop') closePasswordModal();
+    if (event.target.closest('[data-close-reset-password-modal]') || event.target.id === 'reset-password-modal-backdrop') closeResetPasswordModal();
     if (event.target.closest('[data-close-stock-modal]') || event.target.id === 'stock-modal-backdrop') closeStockModal();
     if (event.target.closest('[data-close-customer-modal]') || event.target.id === 'customer-modal-backdrop') closeCustomerModal();
     if (event.target.closest('[data-close-vehicle-modal]') || event.target.id === 'vehicle-modal-backdrop') closeVehicleModal();
@@ -782,6 +816,31 @@ function bindEvents() {
     }
   });
   document.getElementById('global-search').addEventListener('input', (event) => { state.search = event.target.value; renderView(); });
+  document.getElementById('password-logout-button').addEventListener('click', logout);
+  document.getElementById('password-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = new FormData(event.target); const newPassword = String(data.get('newPassword') || ''); const error = document.getElementById('password-form-error');
+    error.textContent = '';
+    if (newPassword !== String(data.get('confirmPassword') || '')) { error.textContent = 'A confirmação não coincide com a nova senha.'; return; }
+    if (newPassword.length < 8) { error.textContent = 'A nova senha deve possuir pelo menos 8 caracteres.'; return; }
+    try {
+      if (!backendOnline) throw new Error('O backend local precisa estar conectado para trocar a senha.');
+      const result = await apiRequest('/auth/change-password', { method: 'POST', body: { currentPassword: String(data.get('currentPassword') || ''), newPassword } });
+      state.currentUser = result.user; const index = state.users.findIndex((item) => item.id === result.user.id); if (index >= 0) state.users[index] = result.user;
+      const required = document.getElementById('password-modal-backdrop').dataset.required === 'true'; document.getElementById('password-modal-backdrop').dataset.required = 'false'; closePasswordModal(); updateSessionUI(); renderView(); showToast(required ? 'Senha atualizada. Acesso liberado.' : 'Senha atualizada com sucesso.');
+    } catch (errorValue) { error.textContent = errorValue.message; }
+  });
+  document.getElementById('reset-password-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = new FormData(event.target); const newPassword = String(data.get('newPassword') || ''); const error = document.getElementById('reset-password-form-error'); error.textContent = '';
+    if (newPassword !== String(data.get('confirmPassword') || '')) { error.textContent = 'A confirmação não coincide com a senha temporária.'; return; }
+    if (newPassword.length < 8) { error.textContent = 'A senha deve possuir pelo menos 8 caracteres.'; return; }
+    try {
+      if (!backendOnline) throw new Error('O backend local precisa estar conectado para redefinir a senha.');
+      const result = await apiRequest(`/users/${state.passwordResetUserId}/password-reset`, { method: 'POST', body: { newPassword } });
+      const index = state.users.findIndex((item) => item.id === result.item.id); if (index >= 0) state.users[index] = result.item; closeResetPasswordModal(); renderView(); showToast('Senha redefinida. O usuário deverá trocá-la no próximo login.');
+    } catch (errorValue) { error.textContent = errorValue.message; }
+  });
   document.addEventListener('input', (event) => { if (event.target.id === 'sale-search') { state.saleSearch = event.target.value; renderView(); const search = document.getElementById('sale-search'); search?.focus(); search?.setSelectionRange(state.saleSearch.length, state.saleSearch.length); } if (event.target.id === 'sale-received') { state.saleReceived = Number(event.target.value) || 0; renderView(); const received = document.getElementById('sale-received'); received?.focus(); received?.setSelectionRange(String(state.saleReceived).length, String(state.saleReceived).length); } });
   document.addEventListener('change', (event) => { if (event.target.id === 'status-filter') { state.status = event.target.value; renderView(); } });
   document.addEventListener('change', (event) => {
@@ -902,7 +961,7 @@ function bindEvents() {
     state.orders.unshift({ id: `OS-${String(nextNumber).padStart(4, '0')}`, customer: data.get('customer'), plate: String(data.get('plate')).toUpperCase(), vehicle: data.get('vehicle'), service: data.get('service'), technician: state.users.find((user) => user.id === Number(data.get('mechanicId')))?.name || 'A definir', status: 'waiting', statusLabel: 'Aguardando triagem', delivery, total: 0 });
     event.target.reset(); closeModal(); state.view = 'orders'; state.status = 'all'; renderView(); showToast('Nova ordem criada no protótipo offline.');
   });
-  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') { closeModal(); closeUserModal(); closeStockModal(); closeCustomerModal(); closeVehicleModal(); } });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') { closeModal(); closeUserModal(); closePasswordModal(); closeResetPasswordModal(); closeStockModal(); closeCustomerModal(); closeVehicleModal(); } });
 }
 
 bindEvents();
