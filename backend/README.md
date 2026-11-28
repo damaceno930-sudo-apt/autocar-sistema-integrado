@@ -41,7 +41,7 @@ A API fica em `http://127.0.0.1:8765` e o banco padrão em `~/.autocar-sistema/a
 
 O gerenciamento de credenciais usa a API dedicada de usuários. Senhas, salts e hashes não fazem parte das respostas nem do snapshot geral. A senha exige pelo menos oito caracteres, logins são únicos e a API impede que o último administrador perca o acesso administrativo.
 O `DELETE` não remove fisicamente o registro: marca `active=0`, invalida os tokens existentes e impede novos logins. Não é permitido desativar o próprio usuário, o último administrador ativo ou repetir a desativação de uma conta já inativa.
-Uma redefinição administrativa marca `mustChangePassword=true`; a sessão anterior é invalidada e o usuário deve trocar a senha após autenticar. A senha atual nunca é retornada pela API.
+Uma redefinição administrativa marca `mustChangePassword=true`; a sessão anterior é invalidada e o usuário deve trocar a senha após autenticar. Enquanto a troca estiver pendente, o backend bloqueia as rotas protegidas e permite apenas logout e `change-password`. A senha atual nunca é retornada pela API.
 
 ## Ordens de serviço e orçamentos
 

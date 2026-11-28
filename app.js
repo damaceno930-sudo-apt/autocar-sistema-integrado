@@ -62,9 +62,9 @@ const state = {
   settingsTab: 'company',
   company: { legalName: 'Auto Service Prime Serviços Automotivos Ltda.', tradeName: 'Auto Service Prime', document: '12.345.678/0001-90', phone: '(11) 3333-9090', email: 'contato@autoserviceprime.local', address: 'Av. das Oficinas, 500 • Vila Mariana • São Paulo/SP', city: 'São Paulo', state: 'SP', zip: '04100-000', taxRegime: 'Simples Nacional' },
   users: [
-    { id: 1, name: 'Rafael Costa', login: 'admin@autocar.local', password: 'admin123', role: 'Administrador', admin: true, isMechanic: false, permissions: ['all'] },
-    { id: 2, name: 'João Mendes', login: 'joao.mendes', password: 'oficina123', role: 'Técnico', admin: false, isMechanic: true, permissions: ['dashboard', 'orders', 'customers', 'diagnostics'] },
-    { id: 3, name: 'Camila Prado', login: 'camila.prado', password: 'oficina123', role: 'Recepção', admin: false, permissions: ['dashboard', 'orders', 'customers', 'sales', 'schedule'] }
+    { id: 1, name: 'Rafael Costa', login: 'admin@autocar.local', role: 'Administrador', admin: true, isMechanic: false, permissions: ['all'] },
+    { id: 2, name: 'João Mendes', login: 'joao.mendes', role: 'Técnico', admin: false, isMechanic: true, permissions: ['dashboard', 'orders', 'customers', 'diagnostics'] },
+    { id: 3, name: 'Camila Prado', login: 'camila.prado', role: 'Recepção', admin: false, permissions: ['dashboard', 'orders', 'customers', 'sales', 'schedule'] }
   ],
   orders: [
     { id: 'OS-0248', customer: 'Marcos Almeida', plate: 'RZD-4H81', vehicle: 'Toyota Corolla 2020', service: 'Revisão preventiva', technician: 'João Mendes', status: 'progress', statusLabel: 'Em serviço', delivery: 'Hoje, 16:30', total: 1280.5 },
@@ -236,7 +236,7 @@ async function uploadOrderAttachment(form) {
 }
 
 function queuePersist() {
-  if (!backendOnline || !stateHydrated || !apiToken) return;
+  if (!backendOnline || !stateHydrated || !apiToken || state.currentUser?.mustChangePassword) return;
   clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
     apiRequest('/state', { method: 'PUT', body: snapshotData() }).catch((error) => {
@@ -622,7 +622,7 @@ function exportJson() { if (backendOnline) { apiRequest('/backup/json').then((da
 function exportCsv() { const rows = [['tipo', 'id', 'nome', 'codigo', 'categoria', 'quantidade', 'unidade', 'valor']]; state.inventory.forEach((item) => rows.push(['produto', '', item.name, item.code, item.category, item.stock, item.unit, item.price])); serviceCatalog.forEach((item) => rows.push(['servico', item.id, item.name, item.code, item.category, '', '', item.price])); const csv = rows.map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(';')).join('\n'); downloadData('autocar-catalogo.csv', csv, 'text/csv;charset=utf-8'); showToast('Tabelas CSV exportadas.'); }
 function exportSqlite() { if (!backendOnline) { showToast('Faça login com o backend local disponível para exportar o SQLite.', 'error'); return; } apiRequest('/backup/sqlite').then((blob) => { downloadData('autocar-backup.db', blob, 'application/vnd.sqlite3'); showToast('Banco SQLite exportado.'); }).catch((error) => showToast(error.message, 'error')); }
 function importDataFile(file) { if (!file) return; const extension = file.name.split('.').pop().toLowerCase(); if ((extension === 'sqlite' || extension === 'db') && backendOnline) { file.arrayBuffer().then((buffer) => apiRequest('/backup/import', { method: 'POST', headers: { 'Content-Type': 'application/vnd.sqlite3' }, body: new Blob([buffer], { type: 'application/vnd.sqlite3' }) })).then((result) => { hydrateState(result.state); renderView(); showToast('Banco SQLite restaurado com sucesso.'); }).catch((error) => showToast(error.message, 'error')); return; } const reader = new FileReader(); reader.onload = () => { if (extension === 'json') { try { const data = JSON.parse(reader.result); if (backendOnline) apiRequest('/backup/import', { method: 'POST', body: data }).then((result) => { hydrateState(result.state); renderView(); showToast('Backup JSON restaurado.'); }).catch((error) => showToast(error.message, 'error')); else { hydrateState(data); renderView(); showToast('Backup JSON importado localmente.'); } } catch { showToast('JSON inválido ou incompatível.', 'error'); } } else { const rows = String(reader.result).trim().split(/\r?\n/).slice(1).map((line) => line.split(';').map((cell) => cell.replace(/^\"|\"$/g, '').replace(/\"\"/g, '\"'))); let imported = 0; rows.forEach((row) => { if (row[0] === 'produto' && row[2] && row[3]) { const existing = state.inventory.find((item) => item.code === row[3]); const item = { name: row[2], code: row[3], category: row[4] || 'Importados', stock: Number(row[5]) || 0, min: 0, max: Number(row[5]) || 0, unit: row[6] || 'un.', price: Number(row[7]) || 0, cost: 0, location: 'Importado', supplier: 'Importado' }; if (existing) Object.assign(existing, item); else state.inventory.push(item); imported += 1; } }); renderView(); showToast(`${imported} registros CSV importados.`); } }; reader.readAsText(file); }
-function clearAllData() { if (!window.confirm('Esta ação apagará clientes, veículos, OS, estoque, serviços e usuários não administradores. Deseja continuar?')) return; if (backendOnline) { apiRequest('/admin/clear', { method: 'POST' }).then((result) => { hydrateState(result.state); state.currentUser = result.user || state.users.find((user) => user.admin); renderView(); showToast('Dados limpos no banco SQLite.'); }).catch((error) => showToast(error.message, 'error')); return; } const admin = state.users.find((user) => user.admin) || { id: 1, name: 'Administrador', login: 'admin@autocar.local', password: 'admin123', role: 'Administrador', admin: true, isMechanic: false, permissions: ['all'] }; state.users = [admin]; state.currentUser = admin; state.clients = []; state.orders = []; state.inventory = []; state.suppliers = []; state.units = ['un.', 'pc', 'jogo', 'par', 'kit', 'cx', 'm', 'cm', 'mm', 'ml', 'l', 'g', 'kg', 'rolo']; serviceCatalog.splice(0, serviceCatalog.length); state.company = { legalName: '', tradeName: '', document: '', phone: '', email: '', address: '', city: '', state: '', zip: '', taxRegime: 'Simples Nacional' }; state.settingsTab = 'company'; renderView(); showToast('Dados limpos. O sistema está pronto para um novo cadastro.'); }
+function clearAllData() { if (!window.confirm('Esta ação apagará clientes, veículos, OS, estoque, serviços e usuários não administradores. Deseja continuar?')) return; if (backendOnline) { apiRequest('/admin/clear', { method: 'POST' }).then((result) => { hydrateState(result.state); state.currentUser = result.user || state.users.find((user) => user.admin); renderView(); showToast('Dados limpos no banco SQLite.'); }).catch((error) => showToast(error.message, 'error')); return; } const admin = state.users.find((user) => user.admin) || { id: 1, name: 'Administrador', login: 'admin@autocar.local', role: 'Administrador', admin: true, isMechanic: false, permissions: ['all'] }; state.users = [admin]; state.currentUser = admin; state.clients = []; state.orders = []; state.inventory = []; state.suppliers = []; state.units = ['un.', 'pc', 'jogo', 'par', 'kit', 'cx', 'm', 'cm', 'mm', 'ml', 'l', 'g', 'kg', 'rolo']; serviceCatalog.splice(0, serviceCatalog.length); state.company = { legalName: '', tradeName: '', document: '', phone: '', email: '', address: '', city: '', state: '', zip: '', taxRegime: 'Simples Nacional' }; state.settingsTab = 'company'; renderView(); showToast('Dados limpos. O sistema está pronto para um novo cadastro.'); }
 
 async function settleFinanceAccount(id, kind) {
   const item = (state.financeData?.[kind === 'receivable' ? 'receivables' : 'payables'] || []).find((entry) => entry.id === id);
@@ -823,9 +823,7 @@ function bindEvents() {
       const backendUnavailable = backendError.message === 'Failed to fetch' || backendError.name === 'TypeError';
       if (!backendUnavailable) { document.getElementById('login-error').textContent = backendError.message || 'Login ou senha inválidos.'; return; }
       backendOnline = false;
-      const user = state.users.find((item) => item.login.toLowerCase() === loginValue.toLowerCase() && item.password === password);
-      if (!user) { document.getElementById('login-error').textContent = backendError.message === 'Failed to fetch' ? 'Backend local indisponível e credenciais não conferem.' : 'Login ou senha inválidos.'; return; }
-      login(user);
+      document.getElementById('login-error').textContent = 'Backend local indisponível. Inicie o serviço para autenticar com segurança.';
     }
   });
   document.getElementById('global-search').addEventListener('input', (event) => { state.search = event.target.value; renderView(); });
@@ -890,9 +888,7 @@ function bindEvents() {
       if (backendOnline) {
         const result = await apiRequest('/users', { method: 'POST', body: { name: data.get('name'), login: loginValue, password: data.get('password'), role: roleNames[role], admin, isMechanic: false, permissions } });
         state.users.push(result.item);
-      } else {
-        state.users.push({ id: state.users.length + 1, name: data.get('name'), login: loginValue, password: data.get('password'), role: roleNames[role], admin, isMechanic: false, permissions });
-      }
+      } else throw new Error('O backend local precisa estar conectado para criar usuários com segurança.');
       event.target.reset(); closeUserModal(); renderView(); showToast(`Login de ${String(data.get('name')).split(' ')[0]} criado com sucesso.`);
     } catch (error) { showToast(error.message, 'error'); }
   });

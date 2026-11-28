@@ -952,7 +952,7 @@ class Database:
                         self.conn.execute("UPDATE users SET name=?, role=?, admin=?, is_mechanic=?, permissions_json=?, updated_at=? WHERE id=?", (item.get("name", existing["name"]), item.get("role", existing["role"]), int(bool(item.get("admin"))), int(bool(item.get("isMechanic"))), json_text(item.get("permissions", [])), stamp, item.get("id")))
                     elif item.get("login"):
                         salt, digest = password_hash(item.get("password") or secrets.token_urlsafe(12))
-                        self.conn.execute("INSERT OR IGNORE INTO users(id,name,login,password_salt,password_hash,role,admin,is_mechanic,permissions_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", (item.get("id"), item.get("name", "Usuário"), item["login"], salt, digest, item.get("role", "Usuário"), int(bool(item.get("admin"))), int(bool(item.get("isMechanic"))), json_text(item.get("permissions", [])), stamp, stamp))
+                        self.conn.execute("INSERT OR IGNORE INTO users(id,name,login,password_salt,password_hash,role,admin,is_mechanic,permissions_json,active,password_change_required,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (item.get("id"), item.get("name", "Usuário"), item["login"], salt, digest, item.get("role", "Usuário"), int(bool(item.get("admin"))), int(bool(item.get("isMechanic"))), json_text(item.get("permissions", [])), int(bool(item.get("active", True))), 1, stamp, stamp))
             self.audit(actor.get("id") if actor else None, "save_state", "snapshot", "estado operacional atualizado")
 
     def clear_data(self, admin_id: int):
@@ -1095,10 +1095,13 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return DB.user(row)
 
-    def require_user(self):
+    def require_user(self, allow_password_change: bool = False):
         user = self.current_user()
         if not user:
             self.send_json(401, {"error": "unauthorized", "message": "Sessão inválida ou expirada."})
+        elif user.get("mustChangePassword") and not allow_password_change:
+            self.send_json(403, {"error": "password_change_required", "message": "Troque sua senha antes de continuar."})
+            return None
         return user
 
     def require_finance(self):
@@ -1133,7 +1136,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/api/health":
-            self.send_json(200, {"ok": True, "app": APP_NAME, "schema": 14})
+            self.send_json(200, {"ok": True, "app": APP_NAME, "schema": 18})
             return
         if parsed.path == "/api/schedule":
             user = self.require_orders()
@@ -1316,11 +1319,13 @@ class Handler(BaseHTTPRequestHandler):
                 TOKENS.pop(token, None)
                 self.send_json(200, {"ok": True})
                 return
-            user = self.require_user()
-            if not user: return
             if parsed.path == "/api/auth/change-password":
+                user = self.require_user(allow_password_change=True)
+                if not user: return
                 self.send_json(200, {"user": DB.change_password(user["id"], str(data.get("currentPassword") or ""), str(data.get("newPassword") or ""))})
                 return
+            user = self.require_user()
+            if not user: return
             if parsed.path.startswith("/api/users/") and parsed.path.endswith("/password-reset"):
                 if not user["admin"]:
                     self.send_json(403, {"error": "forbidden", "message": "Apenas administradores podem redefinir senhas."})

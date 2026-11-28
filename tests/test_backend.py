@@ -68,6 +68,11 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(status, 200, data)
         return data["token"]
 
+    def test_health_reports_current_schema_contract(self):
+        status, body, _ = self.request("/api/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["schema"], 18)
+
     def test_inventory_session_is_printable_and_retrievable(self):
         payload = {
             "reason": "Conferência trimestral",
@@ -204,6 +209,13 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(status, 200, disabled)
         self.assertEqual(disabled["mode"], "deactivated")
         self.assertFalse(disabled["item"]["active"])
+        status, snapshot_response, _ = self.request("/api/state", token=self.token)
+        self.assertEqual(status, 200, snapshot_response)
+        status, _, _ = self.request("/api/state", "PUT", snapshot_response["state"], self.token)
+        self.assertEqual(status, 200)
+        status, listed_after_snapshot, _ = self.request("/api/users", token=self.token)
+        self.assertEqual(status, 200)
+        self.assertFalse(next(item for item in listed_after_snapshot["items"] if item["id"] == created["id"])["active"])
         status, blocked, _ = self.request("/api/auth/login", "POST", {"login": "api.user", "password": "senha-nova-456"})
         self.assertEqual(status, 401)
         self.assertEqual(blocked["error"], "invalid_credentials")
@@ -238,6 +250,11 @@ class BackendApiTests(unittest.TestCase):
         status, fresh, _ = self.request("/api/auth/login", "POST", {"login": "senha.user", "password": "senha-reset-123"})
         self.assertEqual(status, 200, fresh)
         self.assertTrue(fresh["user"]["mustChangePassword"])
+        status, blocked_route, _ = self.request("/api/state", token=fresh["token"])
+        self.assertEqual(status, 403)
+        self.assertEqual(blocked_route["error"], "password_change_required")
+        status, changed_again, _ = self.request("/api/auth/change-password", "POST", {"currentPassword": "senha-reset-123", "newPassword": "senha-final-123"}, fresh["token"])
+        self.assertEqual(status, 200, changed_again)
 
     def test_inventory_session_requires_authentication(self):
         status, body, _ = self.request("/api/inventory/physical-count/inv-not-real")
