@@ -294,6 +294,9 @@ class Database:
             if not self.conn.execute("SELECT 1 FROM migrations WHERE version=14").fetchone():
                 ensure_work_order_schema(self.conn)
                 self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(14, ?)", (now_iso(),))
+            if not self.conn.execute("SELECT 1 FROM migrations WHERE version=15").fetchone():
+                ensure_work_order_schema(self.conn)
+                self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(15, ?)", (now_iso(),))
 
     def seed(self):
         stamp = now_iso()
@@ -1186,6 +1189,13 @@ class Handler(BaseHTTPRequestHandler):
                 if user:
                     order_id = parsed.path.rstrip("/").split("/")[-2]
                     self.send_json(200, {"item": OperationsService(DB.conn).deliver(order_id, user["id"], data)})
+                return
+            if parsed.path.startswith("/api/work-orders/") and parsed.path.endswith("/reverse"):
+                user = self.require_orders()
+                if user:
+                    order_id = parsed.path.rstrip("/").split("/")[-2]
+                    result = WorkOrderService(DB.conn).reverse(order_id, user["id"], data.get("type"), data.get("reason"), data.get("payment_method"))
+                    self.send_json(200, {"item": result})
                 return
             if parsed.path.startswith("/api/work-orders/") and parsed.path.endswith("/warranties"):
                 user = self.require_orders()

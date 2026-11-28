@@ -304,6 +304,20 @@ class WorkOrderServiceTests(unittest.TestCase):
         result = self.service.add_time_entry(order["id"], 2, {"mechanic_id": 2, "minutes": 90, "notes": "Diagnóstico"})
         self.assertEqual(result["time_entries"][0]["minutes"], 90)
 
+    def test_full_reversal_returns_consumed_stock_and_is_idempotent(self):
+        order = self.service.create(client_id=10, vehicle_id=20, actor_id=1, items=self.payload())
+        for status in ("approved", "received", "diagnosis", "in_progress"):
+            order = self.service.transition(order["id"], to_status=status, actor_id=1, notes="teste")
+        self.assertEqual(self.db.execute("SELECT stock FROM stock_items WHERE code='oil-1'").fetchone()[0], 0)
+        reversal = self.service.reverse(order["id"], 1, "full_cancellation", "Cliente cancelou o serviço")
+        self.assertEqual(reversal["status"], "completed")
+        self.assertEqual(reversal["stock_items_reversed"], 1)
+        self.assertEqual(self.db.execute("SELECT stock FROM stock_items WHERE code='oil-1'").fetchone()[0], 4)
+        self.assertEqual(self.db.execute("SELECT status FROM work_orders WHERE id=?", (order["id"],)).fetchone()[0], "cancelled")
+        again = self.service.reverse(order["id"], 1, "full_cancellation", "Cliente cancelou o serviço")
+        self.assertTrue(again["already_completed"])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM stock_movements WHERE reference_type='work_order_reversal'").fetchone()[0], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -325,6 +325,76 @@ class WorkOrderService:
             })
         return self.get(order_id)
 
+    def reverse(self, order_id: str, actor_id: Any, reversal_type: str, reason: str, payment_method: str | None = None) -> dict[str, Any]:
+        """Reverte pagamento ou cancela a OS com devolução de estoque atomically."""
+        actor_id = self._validate_actor(actor_id)
+        reversal_type = str(reversal_type or "").lower()
+        reason = str(reason or "").strip()[:500]
+        if reversal_type not in {"payment", "full_cancellation"}:
+            raise WorkOrderError("Tipo de reversão inválido.")
+        if not reason:
+            raise WorkOrderError("A reversão exige um motivo.")
+        order = self.get(order_id)
+        existing = self.conn.execute("SELECT * FROM work_order_reversals WHERE work_order_id=? AND reversal_type=?", (order_id, reversal_type)).fetchone()
+        if existing:
+            result = dict(existing)
+            result["already_completed"] = result["status"] == "completed"
+            result["work_order"] = self.get(order_id)
+            return result
+        stamp = self.now()
+        reversal_id = self._new_id("REV")
+        reversed_amount = 0.0
+        stock_quantity = 0.0
+        stock_items = []
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            self.conn.execute("INSERT INTO work_order_reversals(id,work_order_id,reversal_type,reason,status,reversed_amount,stock_quantity,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)", (reversal_id, order_id, reversal_type, reason, "processing", 0, 0, actor_id, stamp))
+            finance_exists = self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accounts_receivable'").fetchone() is not None
+            if finance_exists:
+                receivables = self.conn.execute("SELECT * FROM accounts_receivable WHERE order_id=? AND status!='cancelled'", (order_id,)).fetchall()
+                reversed_amount = round(sum(float(row["paid_amount"] or 0) for row in receivables), 2)
+                if reversed_amount > 0:
+                    register = self.conn.execute("SELECT * FROM cash_registers WHERE status='open' ORDER BY id DESC LIMIT 1").fetchone()
+                    if not register:
+                        raise WorkOrderError("Abra o caixa para registrar o estorno financeiro.")
+                    for row in receivables:
+                        paid = float(row["paid_amount"] or 0)
+                        if paid <= 0:
+                            continue
+                        self.conn.execute("UPDATE accounts_receivable SET paid_amount=0, paid_at=NULL, status='pending' WHERE id=?", (row["id"],))
+                        self.conn.execute("INSERT INTO cash_movements(id,register_id,kind,description,amount,payment_method,reference_type,reference_id,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)", (self._new_id("MOV"), register["id"], "expense", f"Estorno do pagamento da OS {order_id}", paid, payment_method or row["payment_method"] or "Estorno", "work_order_payment_reversal", row["id"], actor_id, stamp))
+                if reversal_type == "full_cancellation":
+                    self.conn.execute("UPDATE accounts_receivable SET status='cancelled' WHERE order_id=? AND paid_amount=0 AND status!='cancelled'", (order_id,))
+            if reversal_type == "full_cancellation":
+                stock_items = self.conn.execute("SELECT * FROM work_order_stock_movements WHERE work_order_id=? AND movement_type='consume' AND reversed_at IS NULL ORDER BY id", (order_id,)).fetchall()
+                for movement in stock_items:
+                    stock = self.conn.execute("SELECT code,stock,cost FROM stock_items WHERE code=?", (movement["stock_item_code"],)).fetchone()
+                    if not stock:
+                        raise WorkOrderError(f"Produto {movement['stock_item_code']} não encontrado no estoque.")
+                    quantity = float(movement["quantity"] or 0)
+                    previous = float(stock["stock"] or 0)
+                    resulting = round(previous + quantity, 4)
+                    self.conn.execute("UPDATE stock_items SET stock=? WHERE code=?", (resulting, stock["code"]))
+                    stock_movement_id = self._new_id("MOV")
+                    self.conn.execute("INSERT INTO stock_movements(id,item_code,kind,quantity,previous_stock,resulting_stock,unit_cost,reason,reference_type,reference_id,created_by,created_at) VALUES(?,?, 'entry', ?, ?, ?, ?, ?, 'work_order_reversal', ?, ?, ?)", (stock_movement_id, stock["code"], quantity, previous, resulting, float(movement["unit_cost"] or stock["cost"] or 0), f"Estorno da Ordem de Serviço {order_id}", order_id, actor_id, stamp))
+                    self.conn.execute("UPDATE work_order_stock_movements SET reversed_at=? WHERE id=?", (stamp, movement["id"]))
+                    self.conn.execute("UPDATE work_order_items SET status='reversed', cancelled_at=? WHERE id=?", (stamp, movement["work_order_item_id"]))
+                    stock_quantity += quantity
+                self.conn.execute("UPDATE work_order_items SET status='cancelled', cancelled_at=? WHERE work_order_id=? AND status NOT IN ('reversed','cancelled')", (stamp, order_id))
+                self.conn.execute("UPDATE work_orders SET status='cancelled', cancelled_at=?, updated_by=?, updated_at=? WHERE id=?", (stamp, actor_id, stamp, order_id))
+                self._write_status_history(order_id, order.get("status"), "cancelled", actor_id, reason, stamp)
+            elif finance_exists and self.conn.execute("SELECT 1 FROM work_order_deliveries WHERE work_order_id=?", (order_id,)).fetchone():
+                self.conn.execute("UPDATE work_order_deliveries SET payment_status='pending' WHERE work_order_id=?", (order_id,))
+            self.conn.execute("UPDATE work_order_reversals SET status='completed', reversed_amount=?, stock_quantity=? WHERE id=?", (reversed_amount, stock_quantity, reversal_id))
+            self._write_audit(actor_id, "work_order.reversed", "work_order", order_id, stamp, {"reversal_id": reversal_id, "type": reversal_type, "amount": reversed_amount, "stock_quantity": stock_quantity, "reason": reason})
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        result = dict(self.conn.execute("SELECT * FROM work_order_reversals WHERE id=?", (reversal_id,)).fetchone())
+        result.update({"already_completed": False, "work_order": self.get(order_id), "stock_items_reversed": len(stock_items)})
+        return result
+
     def _consume_planned_parts(self, order_id: str, actor_id: int, stamp: str) -> None:
         """Baixa, em uma transação, os produtos planejados da OS.
 
@@ -539,6 +609,15 @@ def ensure_work_order_schema(connection: sqlite3.Connection) -> None:
             FOREIGN KEY(stock_movement_id) REFERENCES stock_movements(id),
             FOREIGN KEY(created_by) REFERENCES users(id)
         );
+        CREATE TABLE IF NOT EXISTS work_order_reversals (
+            id TEXT PRIMARY KEY, work_order_id TEXT NOT NULL, reversal_type TEXT NOT NULL,
+            reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'processing',
+            reversed_amount REAL NOT NULL DEFAULT 0, stock_quantity REAL NOT NULL DEFAULT 0,
+            created_by INTEGER NOT NULL, created_at TEXT NOT NULL,
+            UNIQUE(work_order_id, reversal_type),
+            FOREIGN KEY(work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
+            FOREIGN KEY(created_by) REFERENCES users(id)
+        );
         CREATE TABLE IF NOT EXISTS work_order_item_authorizations (
             id INTEGER PRIMARY KEY AUTOINCREMENT, work_order_id TEXT NOT NULL,
             work_order_item_id INTEGER NOT NULL, decision TEXT NOT NULL,
@@ -565,6 +644,10 @@ def ensure_work_order_schema(connection: sqlite3.Connection) -> None:
             connection.execute(f"ALTER TABLE work_orders ADD COLUMN {column} {definition}")
         except sqlite3.OperationalError:
             pass
+    try:
+        connection.execute("ALTER TABLE work_order_stock_movements ADD COLUMN reversed_at TEXT")
+    except sqlite3.OperationalError:
+        pass
     connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_work_orders_legacy_source ON work_orders(legacy_source_id) WHERE legacy_source_id IS NOT NULL")
 
 
