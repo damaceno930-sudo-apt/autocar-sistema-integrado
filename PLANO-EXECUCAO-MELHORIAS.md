@@ -119,3 +119,14 @@ Implementados o serviço de domínio, consumo transacional de peças, tabelas da
 - [x] Requisições internas com solicitação, separação, entrega, consumo e cancelamento.
 - [x] Compatibilidade preservada para o endpoint histórico de inventário físico e contratos de OS, vendas e financeiro.
 - [x] Migrações SQLite versionadas 19 e 20 com transações e inicialização do saldo legado no almoxarifado principal.
+
+## Auditoria final — usuários, permissões e sessões
+
+- [x] API dedicada de usuários sem exposição de credenciais.
+- [x] Criação, atualização, desativação, reativação e reset administrativo.
+- [x] Troca obrigatória de senha aplicada também no backend.
+- [x] Invalidação de tokens em desativação e alteração/reset de senha.
+- [x] Preservação de usuários desativados em snapshots e histórico.
+- [x] Proteção contra remoção do último administrador ativo por API e snapshot.
+- [x] Validação das permissões no backend para módulos protegidos.
+- [x] Testes de contratos, segurança, sessões e compatibilidade aprovados.

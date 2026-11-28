@@ -433,15 +433,24 @@ class Database:
         if row["admin"] and not admin and self.conn.execute("SELECT COUNT(*) FROM users WHERE admin=1").fetchone()[0] <= 1:
             raise ValueError("O último administrador não pode perder o acesso administrativo.")
         password_fields = ""
+        password_changed = False
         values = [name, login, role, admin, is_mechanic, json_text(permissions), now_iso()]
         if data.get("password") is not None and str(data.get("password")) != "":
             salt, digest = password_hash(self.validate_user_password(data.get("password")))
             password_fields = ", password_salt=?, password_hash=?"
             values.extend([salt, digest])
+            password_changed = True
         values.append(user_id)
         with self.conn:
             self.conn.execute(f"UPDATE users SET name=?,login=?,role=?,admin=?,is_mechanic=?,permissions_json=?,updated_at=?{password_fields} WHERE id=?", values)
-            self.audit(actor["id"], "update", "user", str(user_id))
+            if password_changed:
+                self.conn.execute("UPDATE users SET password_change_required=1 WHERE id=?", (user_id,))
+                for token, entry in list(TOKENS.items()):
+                    if entry[0] == int(user_id):
+                        TOKENS.pop(token, None)
+                self.audit(actor["id"], "reset_password", "user", str(user_id))
+            else:
+                self.audit(actor["id"], "update", "user", str(user_id))
         return self.user(self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
 
     def change_password(self, user_id: int, current_password: str, new_password: str) -> dict:
@@ -1098,6 +1107,15 @@ class Database:
     def save_snapshot(self, snapshot: dict, actor: dict | None):
         allowed = ("company", "clients", "orders", "inventory", "services", "units", "suppliers", "sales", "financeEntries")
         stamp = now_iso()
+        if actor and actor.get("admin") and isinstance(snapshot.get("users"), list):
+            proposed = {int(row["id"]): (bool(row["admin"]), bool(row["active"])) for row in self.conn.execute("SELECT id,admin,active FROM users")}
+            for item in snapshot["users"]:
+                if item.get("id") is not None and int(item["id"]) in proposed:
+                    proposed[int(item["id"])] = (bool(item.get("admin")), proposed[int(item["id"])][1])
+                elif item.get("login"):
+                    proposed[int(item.get("id", -1))] = (bool(item.get("admin")), bool(item.get("active", True)))
+            if not any(admin and active for admin, active in proposed.values()):
+                raise ValueError("O snapshot não pode remover o último administrador ativo.")
         with self.conn:
             for key in allowed:
                 if key in snapshot:
@@ -1107,7 +1125,9 @@ class Database:
                 for item in snapshot["users"]:
                     existing = self.conn.execute("SELECT * FROM users WHERE id=?", (item.get("id"),)).fetchone()
                     if existing:
-                        self.conn.execute("UPDATE users SET name=?, role=?, admin=?, is_mechanic=?, permissions_json=?, updated_at=? WHERE id=?", (item.get("name", existing["name"]), item.get("role", existing["role"]), int(bool(item.get("admin"))), int(bool(item.get("isMechanic"))), json_text(item.get("permissions", [])), stamp, item.get("id")))
+                        is_admin = int(bool(item.get("admin")))
+                        permissions = ["all"] if is_admin else item.get("permissions", [])
+                        self.conn.execute("UPDATE users SET name=?, role=?, admin=?, is_mechanic=?, permissions_json=?, updated_at=? WHERE id=?", (item.get("name", existing["name"]), item.get("role", existing["role"]), is_admin, int(bool(item.get("isMechanic"))), json_text(permissions), stamp, item.get("id")))
                     elif item.get("login"):
                         salt, digest = password_hash(item.get("password") or secrets.token_urlsafe(12))
                         self.conn.execute("INSERT OR IGNORE INTO users(id,name,login,password_salt,password_hash,role,admin,is_mechanic,permissions_json,active,password_change_required,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (item.get("id"), item.get("name", "Usuário"), item["login"], salt, digest, item.get("role", "Usuário"), int(bool(item.get("admin"))), int(bool(item.get("isMechanic"))), json_text(item.get("permissions", [])), int(bool(item.get("active", True))), 1, stamp, stamp))

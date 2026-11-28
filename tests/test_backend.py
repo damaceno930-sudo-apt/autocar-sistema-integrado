@@ -256,6 +256,34 @@ class BackendApiTests(unittest.TestCase):
         status, changed_again, _ = self.request("/api/auth/change-password", "POST", {"currentPassword": "senha-reset-123", "newPassword": "senha-final-123"}, fresh["token"])
         self.assertEqual(status, 200, changed_again)
 
+    def test_administrative_password_update_invalidates_session_and_requires_change(self):
+        status, created, _ = self.request("/api/users", "POST", {"name": "PUT Seguro", "login": "put.seguro", "password": "senha-inicial-123"}, self.token)
+        self.assertEqual(status, 201, created)
+        user_id = created["item"]["id"]
+        status, login, _ = self.request("/api/auth/login", "POST", {"login": "put.seguro", "password": "senha-inicial-123"})
+        self.assertEqual(status, 200, login)
+        old_token = login["token"]
+        status, updated, _ = self.request(f"/api/users/{user_id}", "PUT", {"password": "senha-administrada-123"}, self.token)
+        self.assertEqual(status, 200, updated)
+        self.assertTrue(updated["item"]["mustChangePassword"])
+        status, blocked, _ = self.request("/api/state", token=old_token)
+        self.assertEqual(status, 401, blocked)
+        status, fresh, _ = self.request("/api/auth/login", "POST", {"login": "put.seguro", "password": "senha-administrada-123"})
+        self.assertEqual(status, 200, fresh)
+        status, blocked_route, _ = self.request("/api/state", token=fresh["token"])
+        self.assertEqual(status, 403)
+        self.assertEqual(blocked_route["error"], "password_change_required")
+
+    def test_snapshot_cannot_remove_last_active_administrator(self):
+        status, state, _ = self.request("/api/state", token=self.token)
+        self.assertEqual(status, 200, state)
+        users = state["state"]["users"]
+        for item in users:
+            item["admin"] = False
+        status, body, _ = self.request("/api/state", "PUT", {**state["state"], "users": users}, self.token)
+        self.assertEqual(status, 400, body)
+        self.assertIn("último administrador", body["message"])
+
     def test_inventory_session_requires_authentication(self):
         status, body, _ = self.request("/api/inventory/physical-count/inv-not-real")
         self.assertEqual(status, 401)

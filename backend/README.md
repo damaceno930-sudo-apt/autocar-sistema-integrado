@@ -170,3 +170,11 @@ A migração 19 adiciona o fluxo de inventário com os estados `draft`, `pending
 A migração 20 cria `stock_locations`, `stock_item_locations` e `stock_lots`. O estoque legado é associado automaticamente ao local “Almoxarifado principal”. Os contratos são `GET/POST /api/inventory/locations`, `POST /api/inventory/transfer` (origem, destino, código e quantidade), `GET/POST /api/inventory/lots` e `GET /api/inventory/lots?code=...`. Transferências registram saída e entrada com a mesma referência, sem alterar o saldo global do item.
 
 Requisições internas são persistidas em `material_requests` e `material_request_items`, com os estados `requested`, `separated`, `delivered`, `consumed` e `cancelled`. Use `POST /api/inventory/material-requests` para solicitar, `POST /api/inventory/material-requests/{id}/transition` com `action` igual a `separate`, `deliver`, `consume` ou `cancel`, e `GET` para consulta. O consumo efetivo só baixa o estoque na transição `consume`, dentro da mesma transação que fecha a requisição.
+
+### Auditoria final de usuários, permissões e sessões
+
+A administração de usuários está separada do snapshot operacional e não retorna senha, salt ou hash. O fluxo completo cobre criação, atualização, desativação lógica, reativação, reset administrativo, troca obrigatória e logout. Usuários desativados permanecem no banco e nos snapshots para preservar autoria histórica; tokens de contas desativadas, resetadas ou com senha alterada são invalidados imediatamente.
+
+A atualização administrativa de senha pelo `PUT /api/users/{id}` agora segue as mesmas regras do reset dedicado: invalida sessões existentes, marca `mustChangePassword` e registra auditoria. A troca pelo próprio usuário exige a senha atual, remove a exigência pendente e nunca expõe credenciais. Rotas protegidas continuam bloqueadas enquanto a troca obrigatória estiver pendente.
+
+A auditoria também protege o último administrador ativo durante restauração de snapshot, impede desativação do próprio usuário e mantém a regra de pelo menos um administrador ativo. Permissões de administrador são normalizadas para `all`; módulos sensíveis usam autorização no backend, independentemente da interface Electron.
