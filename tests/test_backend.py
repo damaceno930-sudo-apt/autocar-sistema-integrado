@@ -284,6 +284,34 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(status, 400, body)
         self.assertIn("último administrador", body["message"])
 
+    def test_administrator_can_list_and_revoke_persistent_session(self):
+        status, sessions, _ = self.request("/api/auth/sessions", token=self.token)
+        self.assertEqual(status, 200, sessions)
+        current = next(item for item in sessions["items"] if item["user_id"] == 1 and item["revoked_at"] is None)
+        status, revoked, _ = self.request(f"/api/auth/sessions/{current['id']}", "DELETE", token=self.token)
+        self.assertEqual(status, 200, revoked)
+        self.assertIsNotNone(revoked["item"]["revoked_at"])
+        status, body, _ = self.request("/api/state", token=self.token)
+        self.assertEqual(status, 401, body)
+
+    def test_stock_lot_location_and_material_request_flow(self):
+        status, locations, _ = self.request("/api/inventory/locations", token=self.token)
+        self.assertEqual(status, 200, locations)
+        main_location = locations["items"][0]["id"]
+        purchase = {"supplier": "Fornecedor de teste", "documentNumber": "NF-LOT-001", "invoiceTotal": 169, "items": [{"code": "FO-153", "name": "Filtro de óleo Tecfil", "quantity": 10, "unitCost": 16.90, "unit": "pc", "lotNumber": "LOTE-001", "expiryDate": "2099-12-31", "locationId": main_location}]}
+        status, _, _ = self.request("/api/inventory/purchase", "POST", purchase, self.token)
+        self.assertEqual(status, 201)
+        status, lots, _ = self.request("/api/inventory/lots?code=FO-153", token=self.token)
+        self.assertEqual(status, 200, lots)
+        lot = next(item for item in lots["items"] if item["lot_number"] == "LOTE-001")
+        status, request, _ = self.request("/api/inventory/material-requests", "POST", {"items": [{"code": "FO-153", "quantity": 2, "lotId": lot["id"]}]}, self.token)
+        self.assertEqual(status, 201, request)
+        request_id = request["item"]["id"]
+        for action in ("separate", "deliver", "consume"):
+            status, request, _ = self.request(f"/api/inventory/material-requests/{request_id}/transition", "POST", {"action": action}, self.token)
+            self.assertEqual(status, 200, request)
+        self.assertEqual(request["item"]["status"], "consumed")
+
     def test_inventory_session_requires_authentication(self):
         status, body, _ = self.request("/api/inventory/physical-count/inv-not-real")
         self.assertEqual(status, 401)

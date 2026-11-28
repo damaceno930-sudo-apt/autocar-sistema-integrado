@@ -118,7 +118,7 @@ Implementados o serviço de domínio, consumo transacional de peças, tabelas da
 - [x] Estrutura de lotes com validade, garantia, custo e localização.
 - [x] Requisições internas com solicitação, separação, entrega, consumo e cancelamento.
 - [x] Compatibilidade preservada para o endpoint histórico de inventário físico e contratos de OS, vendas e financeiro.
-- [x] Migrações SQLite versionadas 19 e 20 com transações e inicialização do saldo legado no almoxarifado principal.
+- [x] Migrações SQLite versionadas 19, 20 e 21 com transações, sessões persistentes e inicialização do saldo legado no almoxarifado principal.
 
 ## Auditoria final — usuários, permissões e sessões
 
@@ -130,3 +130,16 @@ Implementados o serviço de domínio, consumo transacional de peças, tabelas da
 - [x] Proteção contra remoção do último administrador ativo por API e snapshot.
 - [x] Validação das permissões no backend para módulos protegidos.
 - [x] Testes de contratos, segurança, sessões e compatibilidade aprovados.
+
+## Nova rodada — conclusão das melhorias administrativas e operacionais
+
+- [x] Interface completa de edição de usuários, perfis, permissões e senha.
+- [x] Sessões persistentes com hash, expiração, última atividade e revogação.
+- [x] Consulta administrativa de sessões ativas e revogação individual.
+- [x] API e tela de auditoria filtrada.
+- [x] Permissões granulares para auditoria, lotes, transferências e requisições.
+- [x] Compras integradas a locais, lotes, validade e garantia.
+- [x] Alertas de validade e consumo rastreável por lote em requisições.
+- [x] Ações operacionais de inventário, transferência, lote e requisição no Electron.
+- [x] Health check compatível com `schema` legado e `databaseSchema` real.
+- [x] Regressão completa executada antes da sincronização.

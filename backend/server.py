@@ -337,6 +337,16 @@ class Database:
                     self.conn.execute("INSERT OR IGNORE INTO stock_item_locations(item_code,location_id,quantity,updated_at) VALUES(?,?,?,?)", (item["code"], default_location, float(item["stock"] or 0), now_iso()))
                 self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(20, ?)", (now_iso(),))
 
+            if not self.conn.execute("SELECT 1 FROM migrations WHERE version=21").fetchone():
+                self.conn.execute("""CREATE TABLE IF NOT EXISTS auth_sessions (
+                    id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+                    ip_address TEXT, user_agent TEXT, created_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+                    expires_at REAL NOT NULL, revoked_at TEXT, revoke_reason TEXT,
+                    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+                )""")
+                self.conn.execute("CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id, revoked_at, expires_at)")
+                self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(21, ?)", (now_iso(),))
+
     def seed(self):
         stamp = now_iso()
         production = os.environ.get("AUTOCAR_ENV", "development").lower() == "production"
@@ -377,6 +387,64 @@ class Database:
 
     def all_users(self):
         return [self.user(row) for row in self.conn.execute("SELECT * FROM users ORDER BY id")]
+
+    @staticmethod
+    def token_hash(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def create_session(self, user_id, token, ip_address, user_agent, expires_at):
+        session_id = f"ses-{secrets.token_hex(10)}"; stamp = now_iso()
+        with self.conn:
+            self.conn.execute("INSERT INTO auth_sessions(id,user_id,token_hash,ip_address,user_agent,created_at,last_seen_at,expires_at) VALUES(?,?,?,?,?,?,?,?)", (session_id, user_id, self.token_hash(token), ip_address, user_agent[:300], stamp, stamp, expires_at))
+        return session_id
+
+    def revoke_session_token(self, token, reason="logout"):
+        with self.conn:
+            self.conn.execute("UPDATE auth_sessions SET revoked_at=COALESCE(revoked_at,?),revoke_reason=COALESCE(revoke_reason,?) WHERE token_hash=?", (now_iso(), reason, self.token_hash(token)))
+
+    def revoke_user_sessions(self, user_id, reason="security"):
+        with self.conn:
+            self.conn.execute("UPDATE auth_sessions SET revoked_at=COALESCE(revoked_at,?),revoke_reason=COALESCE(revoke_reason,?) WHERE user_id=? AND revoked_at IS NULL", (now_iso(), reason, user_id))
+        for token, entry in list(TOKENS.items()):
+            if entry[0] == int(user_id): TOKENS.pop(token, None)
+
+    def list_sessions(self, user_id=None):
+        query = "SELECT s.id,s.user_id,s.ip_address,s.user_agent,s.created_at,s.last_seen_at,s.expires_at,s.revoked_at,s.revoke_reason,u.name,u.login FROM auth_sessions s JOIN users u ON u.id=s.user_id"
+        args=[]
+        if user_id is not None: query += " WHERE s.user_id=?"; args.append(user_id)
+        rows=self.conn.execute(query+" ORDER BY s.created_at DESC LIMIT 500",args).fetchall()
+        return [self.row_dict(row) for row in rows]
+
+    def audit_logs(self, actor, filters=None):
+        if not actor.get("admin") and "audit" not in actor.get("permissions", []):
+            raise PermissionError("Apenas administradores ou usuários com auditoria podem consultar eventos.")
+        filters = filters or {}; clauses=[]; args=[]
+        if filters.get("userId"):
+            clauses.append("a.user_id=?"); args.append(int(filters["userId"]))
+        if filters.get("action"):
+            clauses.append("a.action=?"); args.append(str(filters["action"]))
+        if filters.get("entity"):
+            clauses.append("a.entity=?"); args.append(str(filters["entity"]))
+        if filters.get("startDate"):
+            clauses.append("date(a.created_at)>=date(?)"); args.append(str(filters["startDate"]))
+        if filters.get("endDate"):
+            clauses.append("date(a.created_at)<=date(?)"); args.append(str(filters["endDate"]))
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows=self.conn.execute("SELECT a.id,a.user_id,COALESCE(u.name,'Usuário removido') AS user_name,a.action,a.entity,a.detail,a.created_at FROM audit_logs a LEFT JOIN users u ON u.id=a.user_id"+where+" ORDER BY a.created_at DESC,a.id DESC LIMIT 500",args).fetchall()
+        return [self.row_dict(row) for row in rows]
+
+    def revoke_session(self, session_id, actor):
+        row=self.conn.execute("SELECT * FROM auth_sessions WHERE id=?",(session_id,)).fetchone()
+        if not row: raise ValueError("sessão não encontrada")
+        if not actor.get("admin") and int(row["user_id"]) != int(actor["id"]): raise PermissionError("Você só pode revogar suas próprias sessões.")
+        with self.conn:
+            self.conn.execute("UPDATE auth_sessions SET revoked_at=COALESCE(revoked_at,?),revoke_reason=COALESCE(revoke_reason,?) WHERE id=?",(now_iso(),"admin_revoke" if actor.get("admin") else "self_revoke",session_id))
+        for token, entry in list(TOKENS.items()):
+            if entry[0] == int(row["user_id"]):
+                # The selected session is revoked in the database; memory entries are removed only when they match its hash.
+                if self.token_hash(token) == row["token_hash"]: TOKENS.pop(token, None)
+        self.audit(actor["id"], "revoke_session", "auth_session", session_id)
+        return self.row_dict(self.conn.execute("SELECT id,user_id,ip_address,user_agent,created_at,last_seen_at,expires_at,revoked_at,revoke_reason FROM auth_sessions WHERE id=?",(session_id,)).fetchone())
 
     @staticmethod
     def validate_user_password(password: str) -> str:
@@ -445,9 +513,7 @@ class Database:
             self.conn.execute(f"UPDATE users SET name=?,login=?,role=?,admin=?,is_mechanic=?,permissions_json=?,updated_at=?{password_fields} WHERE id=?", values)
             if password_changed:
                 self.conn.execute("UPDATE users SET password_change_required=1 WHERE id=?", (user_id,))
-                for token, entry in list(TOKENS.items()):
-                    if entry[0] == int(user_id):
-                        TOKENS.pop(token, None)
+                self.revoke_user_sessions(user_id, "password_reset")
                 self.audit(actor["id"], "reset_password", "user", str(user_id))
             else:
                 self.audit(actor["id"], "update", "user", str(user_id))
@@ -474,9 +540,7 @@ class Database:
         salt, digest = password_hash(password)
         with self.conn:
             self.conn.execute("UPDATE users SET password_salt=?, password_hash=?, password_change_required=1, updated_at=? WHERE id=?", (salt, digest, now_iso(), user_id))
-            for token, entry in list(TOKENS.items()):
-                if entry[0] == int(user_id):
-                    TOKENS.pop(token, None)
+            self.revoke_user_sessions(user_id, "password_reset")
             self.audit(actor["id"], "reset_password", "user", str(user_id))
         return self.user(self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
 
@@ -495,9 +559,7 @@ class Database:
         stamp = now_iso()
         with self.conn:
             self.conn.execute("UPDATE users SET active=0, updated_at=? WHERE id=?", (stamp, user_id))
-            for token, entry in list(TOKENS.items()):
-                if entry[0] == int(user_id):
-                    TOKENS.pop(token, None)
+            self.revoke_user_sessions(user_id, "user_deactivated")
             self.audit(actor["id"], "deactivate", "user", str(user_id))
         return self.user(self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
 
@@ -656,6 +718,16 @@ class Database:
         if code: query += " WHERE l.item_code=?"; args.append(code)
         return [self.row_dict(r) for r in self.conn.execute(query+" ORDER BY l.expiry_date IS NULL,l.expiry_date",args)]
 
+    def stock_lot_alerts(self, days=30):
+        try: days=max(0,min(3650,int(days)))
+        except (TypeError,ValueError): days=30
+        today=datetime.now().date().isoformat(); horizon=(datetime.now().date()).fromordinal(datetime.now().date().toordinal()+days).isoformat()
+        rows=self.conn.execute("SELECT l.*,s.name AS item_name FROM stock_lots l LEFT JOIN stock_items s ON s.code=l.item_code WHERE l.quantity>0 AND ((l.expiry_date IS NOT NULL AND l.expiry_date<=?) OR (l.warranty_until IS NOT NULL AND l.warranty_until<=?)) ORDER BY COALESCE(l.expiry_date,l.warranty_until)", (horizon,horizon)).fetchall()
+        result=[]
+        for row in rows:
+            item=self.row_dict(row); item["expired"] = bool((row["expiry_date"] and row["expiry_date"] < today) or (row["warranty_until"] and row["warranty_until"] < today)); result.append(item)
+        return result
+
     def create_material_request(self, data, actor):
         items=data.get("items") or []
         if not items: raise ValueError("informe pelo menos um material")
@@ -668,7 +740,9 @@ class Database:
                 if not code or qty<=0 or code in seen: raise ValueError("item ou quantidade inválida na requisição")
                 item=self.conn.execute("SELECT name FROM stock_items WHERE code=?",(code,)).fetchone()
                 if not item: raise ValueError(f"item não encontrado: {code}")
-                seen.add(code); self.conn.execute("INSERT INTO material_request_items(request_id,item_code,description,requested_qty) VALUES(?,?,?,?)",(request_id,code,item[0],qty))
+                seen.add(code); lot_id = entry.get("lotId")
+                if lot_id and not self.conn.execute("SELECT 1 FROM stock_lots WHERE id=? AND item_code=? AND quantity>=?", (lot_id, code, qty)).fetchone(): raise ValueError(f"lote indisponível: {lot_id}")
+                self.conn.execute("INSERT INTO material_request_items(request_id,item_code,description,requested_qty,lot_id) VALUES(?,?,?,?,?)",(request_id,code,item[0],qty,lot_id))
             self.audit(actor["id"],"material_request_create","stock",request_id)
         return self.material_request(request_id)
 
@@ -695,6 +769,10 @@ class Database:
                     if item["delivered_qty"] <= 0: continue
                     stock=self.conn.execute("SELECT * FROM stock_items WHERE code=?",(item["item_code"],)).fetchone(); previous=float(stock["stock"] or 0); qty=float(item["delivered_qty"])
                     if previous < qty: raise ValueError(f"saldo insuficiente: {item['item_code']}")
+                    if item["lot_id"]:
+                        lot=self.conn.execute("SELECT * FROM stock_lots WHERE id=? AND quantity>=?",(item["lot_id"],qty)).fetchone()
+                        if not lot: raise ValueError(f"saldo insuficiente no lote: {item['lot_id']}")
+                        self.conn.execute("UPDATE stock_lots SET quantity=quantity-? WHERE id=?",(qty,item["lot_id"]))
                     self.conn.execute("UPDATE stock_items SET stock=stock-? WHERE code=?",(qty,item["item_code"]))
                     self.record_stock_movement(item["item_code"],"exit",-qty,previous,previous-qty,stock["cost"],"Consumo de requisição interna","material_request",request_id,actor["id"],stamp)
                     self.conn.execute("UPDATE material_request_items SET consumed_qty=delivered_qty WHERE id=?",(item["id"],))
@@ -910,6 +988,22 @@ class Database:
                 else:
                     previous_stock = 0
                     self.conn.execute("INSERT INTO stock_items(name,code,category,brand,stock,min_stock,max_stock,unit,price,cost,location,supplier,photo) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (name, code, item.get("category", "Importados"), item.get("brand", "Não informada"), quantity, item.get("min", 0), item.get("max", quantity), item.get("unit", "un."), item.get("price", unit_cost), unit_cost, item.get("location", "Entrada de compra"), supplier, item.get("photo")))
+                location_id = item.get("locationId")
+                if location_id is None:
+                    default_location = self.conn.execute("SELECT id FROM stock_locations WHERE active=1 ORDER BY id LIMIT 1").fetchone()
+                    location_id = default_location[0] if default_location else None
+                if location_id is not None:
+                    if not self.conn.execute("SELECT 1 FROM stock_locations WHERE id=? AND active=1", (location_id,)).fetchone(): raise ValueError("local de estoque inválido")
+                    self.conn.execute("INSERT INTO stock_item_locations(item_code,location_id,quantity,updated_at) VALUES(?,?,?,?) ON CONFLICT(item_code,location_id) DO UPDATE SET quantity=quantity+excluded.quantity,updated_at=excluded.updated_at", (code, location_id, quantity, stamp))
+                lot_number = str(item.get("lotNumber") or "").strip()
+                if lot_number:
+                    expiry = item.get("expiryDate"); warranty = item.get("warrantyUntil")
+                    if expiry and expiry < stamp[:10]: raise ValueError(f"validade do lote expirada: {lot_number}")
+                    lot = self.conn.execute("SELECT id FROM stock_lots WHERE item_code=? AND lot_number=?", (code, lot_number)).fetchone()
+                    if lot:
+                        self.conn.execute("UPDATE stock_lots SET quantity=quantity+?,expiry_date=COALESCE(?,expiry_date),warranty_until=COALESCE(?,warranty_until),unit_cost=?,location_id=? WHERE id=?", (quantity, expiry, warranty, unit_cost, location_id, lot[0]))
+                    else:
+                        self.conn.execute("INSERT INTO stock_lots(id,item_code,lot_number,quantity,expiry_date,warranty_until,unit_cost,location_id,received_at,created_by) VALUES(?,?,?,?,?,?,?,?,?,?)", (f"lot-{secrets.token_hex(8)}", code, lot_number, quantity, expiry, warranty, unit_cost, location_id, stamp, actor["id"]))
                 self.record_stock_movement(code, "entry", quantity, previous_stock, previous_stock + quantity, unit_cost, f"Entrada de compra • {supplier}", "purchase", purchase_id, actor["id"], stamp)
             self.conn.execute("INSERT INTO stock_purchases(id,document_number,supplier,total,due_date,payment_method,payable_id,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)", (purchase_id, document, supplier, total, due_date, payment_method, payable_id, actor["id"], stamp))
             self.conn.execute("INSERT INTO accounts_payable(id,supplier,description,amount,due_date,payment_method,status,paid_amount,created_by,created_at,purchase_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)", (payable_id, supplier, f"Compra de estoque{f' • NF {document}' if document else ''}", total, due_date, payment_method, "pending", 0, actor["id"], stamp, purchase_id))
@@ -1260,17 +1354,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def current_user(self):
         token = self.headers.get("X-AutoCar-Token", "")
+        if not token: return None
         entry = TOKENS.get(token)
-        if not entry:
-            return None
-        user_id, expires_at = entry
-        if time.time() >= expires_at:
+        row_session = DB.conn.execute("SELECT * FROM auth_sessions WHERE token_hash=? AND revoked_at IS NULL", (DB.token_hash(token),)).fetchone()
+        if row_session:
+            if time.time() >= float(row_session["expires_at"]):
+                DB.revoke_session_token(token, "expired"); TOKENS.pop(token, None); return None
+            user_id = row_session["user_id"]
+            if not entry or entry[1] != float(row_session["expires_at"]): TOKENS[token] = (user_id, float(row_session["expires_at"]))
+            with DB.conn: DB.conn.execute("UPDATE auth_sessions SET last_seen_at=? WHERE id=?", (now_iso(), row_session["id"]))
+        else:
             TOKENS.pop(token, None)
             return None
         row = DB.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
         if not row or not row["active"]:
-            TOKENS.pop(token, None)
-            return None
+            DB.revoke_session_token(token, "user_inactive"); TOKENS.pop(token, None); return None
         return DB.user(row)
 
     def require_user(self, allow_password_change: bool = False):
@@ -1303,6 +1401,13 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return user
 
+    def require_inventory_operation(self, operation):
+        user = self.require_user()
+        if user and not (user["admin"] or "inventory" in user.get("permissions", []) or operation in user.get("permissions", [])):
+            self.send_json(403, {"error": "forbidden", "message": "Seu usuário não possui permissão para esta operação de estoque."})
+            return None
+        return user
+
     def require_inventory_approval(self):
         user = self.require_user()
         if user and not (user["admin"] or "inventory_approve" in user.get("permissions", []) or "manager" in user.get("permissions", [])):
@@ -1321,7 +1426,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/api/health":
-            self.send_json(200, {"ok": True, "app": APP_NAME, "schema": 18})
+            self.send_json(200, {"ok": True, "app": APP_NAME, "schema": 18, "databaseSchema": 21})
             return
         if parsed.path == "/api/schedule":
             user = self.require_orders()
@@ -1397,6 +1502,24 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     self.send_json(404, {"error": "not_found", "message": str(exc)})
             return
+        if parsed.path == "/api/auth/sessions":
+            user = self.require_user()
+            if user:
+                if not user["admin"]:
+                    self.send_json(403, {"error": "forbidden", "message": "Apenas administradores podem listar sessões."})
+                else:
+                    self.send_json(200, {"items": DB.list_sessions()})
+            return
+        if parsed.path == "/api/audit-logs":
+            user = self.require_user()
+            if user:
+                try:
+                    query=parse_qs(parsed.query)
+                    filters={key:(query.get(key) or [None])[0] for key in ("userId","action","entity","startDate","endDate")}
+                    self.send_json(200, {"items": DB.audit_logs(user, filters)})
+                except PermissionError as exc: self.send_json(403, {"error":"forbidden","message":str(exc)})
+                except Exception as exc: self.send_json(400, {"error":"bad_request","message":str(exc)})
+            return
         if parsed.path == "/api/users":
             user = self.require_user()
             if user and user["admin"]:
@@ -1422,16 +1545,21 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(400, {"error": "bad_request", "message": str(exc)})
             return
         if parsed.path == "/api/inventory/locations":
-            user = self.require_inventory()
+            user = self.require_inventory_operation("inventory_transfer")
             if user: self.send_json(200, {"items": DB.stock_locations()})
             return
+        if parsed.path == "/api/inventory/lots/alerts":
+            user = self.require_inventory_operation("inventory_lots")
+            if user:
+                query=parse_qs(parsed.query); self.send_json(200, {"items": DB.stock_lot_alerts((query.get("days") or [30])[0])})
+            return
         if parsed.path == "/api/inventory/lots":
-            user = self.require_inventory()
+            user = self.require_inventory_operation("inventory_lots")
             if user:
                 query=parse_qs(parsed.query); self.send_json(200, {"items": DB.stock_lots((query.get("code") or [None])[0])})
             return
         if parsed.path == "/api/inventory/material-requests":
-            user = self.require_inventory()
+            user = self.require_inventory_operation("material_requests")
             if user:
                 rows=DB.conn.execute("SELECT * FROM material_requests ORDER BY created_at DESC LIMIT 200").fetchall(); self.send_json(200, {"items":[DB.row_dict(x) for x in rows]})
             return
@@ -1521,12 +1649,15 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(401, {"error": "invalid_credentials", "message": "Login ou senha inválidos."})
                     return
                 token = secrets.token_urlsafe(32)
-                TOKENS[token] = (user["id"], time.time() + TOKEN_TTL_SECONDS)
+                expires_at = time.time() + TOKEN_TTL_SECONDS
+                TOKENS[token] = (user["id"], expires_at)
+                DB.create_session(user["id"], token, self.client_ip(), self.headers.get("User-Agent", ""), expires_at)
                 LOGIN_FAILURES.pop(self.client_ip(), None)
                 self.send_json(200, {"token": token, "expiresIn": TOKEN_TTL_SECONDS, "user": user, "state": DB.snapshot(user)})
                 return
             if parsed.path == "/api/auth/logout":
                 token = self.headers.get("X-AutoCar-Token", "")
+                DB.revoke_session_token(token, "logout")
                 TOKENS.pop(token, None)
                 self.send_json(200, {"ok": True})
                 return
@@ -1723,7 +1854,7 @@ class Handler(BaseHTTPRequestHandler):
                 if user: self.send_json(201, {"item": DB.finance_create_category(data, user), "categories": DB.finance_lists()["categories"]})
                 return
             if parsed.path == "/api/inventory/locations":
-                user=self.require_inventory()
+                user=self.require_inventory_operation("inventory_transfer")
                 if user:
                     name=str(data.get("name") or "").strip()
                     if not name: raise ValueError("nome do local é obrigatório")
@@ -1731,11 +1862,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(201,{"items":DB.stock_locations()})
                 return
             if parsed.path == "/api/inventory/transfer":
-                user=self.require_inventory()
+                user=self.require_inventory_operation("inventory_transfer")
                 if user: self.send_json(200,{"item":DB.stock_transfer(data,user)})
                 return
             if parsed.path == "/api/inventory/lots":
-                user=self.require_inventory()
+                user=self.require_inventory_operation("inventory_lots")
                 if user:
                     code=str(data.get("itemCode") or "").strip().upper(); lot=str(data.get("lotNumber") or "").strip(); qty=float(data.get("quantity",0))
                     if not code or not lot or qty<=0: raise ValueError("item, lote e quantidade são obrigatórios")
@@ -1744,11 +1875,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(201,{"items":DB.stock_lots(code)})
                 return
             if parsed.path == "/api/inventory/material-requests":
-                user=self.require_inventory()
+                user=self.require_inventory_operation("material_requests")
                 if user: self.send_json(201,{"item":DB.create_material_request(data,user)})
                 return
             if parsed.path.startswith("/api/inventory/material-requests/") and parsed.path.endswith("/transition"):
-                user=self.require_inventory()
+                user=self.require_inventory_operation("material_requests")
                 if user:
                     request_id=parsed.path.rstrip("/").split("/")[-2]; self.send_json(200,{"item":DB.transition_material_request(request_id,data,user)})
                 return
@@ -1861,6 +1992,15 @@ class Handler(BaseHTTPRequestHandler):
     @serialized_request
     def do_DELETE(self):
         parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/auth/sessions/"):
+            user = self.require_user()
+            if not user: return
+            try:
+                session_id = parsed.path.rstrip("/").split("/")[-1]
+                self.send_json(200, {"item": DB.revoke_session(session_id, user)})
+            except Exception as exc:
+                self.send_json(400, {"error": "bad_request", "message": str(exc)})
+            return
         if parsed.path.startswith("/api/users/"):
             user = self.require_user()
             if not user: return

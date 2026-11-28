@@ -178,3 +178,17 @@ A administração de usuários está separada do snapshot operacional e não ret
 A atualização administrativa de senha pelo `PUT /api/users/{id}` agora segue as mesmas regras do reset dedicado: invalida sessões existentes, marca `mustChangePassword` e registra auditoria. A troca pelo próprio usuário exige a senha atual, remove a exigência pendente e nunca expõe credenciais. Rotas protegidas continuam bloqueadas enquanto a troca obrigatória estiver pendente.
 
 A auditoria também protege o último administrador ativo durante restauração de snapshot, impede desativação do próprio usuário e mantém a regra de pelo menos um administrador ativo. Permissões de administrador são normalizadas para `all`; módulos sensíveis usam autorização no backend, independentemente da interface Electron.
+
+### Administração, sessões e auditoria
+
+A administração de usuários possui edição completa no Electron e usa `PUT /api/users/{id}` para nome, login, perfil, permissões e senha opcional. A alteração de senha invalida sessões e exige troca no próximo login. A migração 21 cria `auth_sessions`, armazenando somente o hash do token, usuário, origem, agente, criação, última atividade, expiração e revogação.
+
+Os contratos `GET /api/auth/sessions` e `DELETE /api/auth/sessions/{id}` permitem ao administrador consultar e revogar sessões. `POST /api/auth/logout` revoga a sessão persistida. `GET /api/audit-logs` permite administradores ou usuários com a permissão `audit` consultarem eventos filtrados por usuário, ação, entidade e período.
+
+A versão legada `schema: 18` do health check foi preservada para consumidores existentes e o campo `databaseSchema: 21` informa a versão real das migrações.
+
+### Estoque operacional integrado
+
+Entradas de compra aceitam `locationId`, `lotNumber`, `expiryDate` e `warrantyUntil`, atualizando simultaneamente o saldo global, o saldo por local e o lote. Lotes vencidos ou próximos do vencimento podem ser consultados por `GET /api/inventory/lots/alerts?days=30`. Requisições internas podem apontar para um lote específico; o consumo valida e baixa o lote dentro da mesma transação.
+
+As permissões granulares opcionais são `inventory_transfer`, `inventory_lots`, `material_requests`, `inventory_approve` e `audit`. A permissão ampla `inventory` continua compatível e autoriza as operações existentes.
