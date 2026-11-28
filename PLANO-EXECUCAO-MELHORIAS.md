@@ -110,3 +110,12 @@ Implementados o serviço de domínio, consumo transacional de peças, tabelas da
 **Pendências deliberadamente mantidas para uma próxima iteração:** impressão A4 da OS com itens/autorização, tela frontend dedicada para agenda/indicadores/adicionais, notificações de lembretes, testes físicos em Windows/Ubuntu e testes de interrupção/restauração em máquinas reais. Os contratos novos estão disponíveis na API e documentados no README do backend.
 
 **Iteração seguinte — backend concluído:** migrações 13 e 14, conversão idempotente de legados, aprovação obrigatória, autorização de serviços adicionais, condição completa do veículo, apontamento de tempo e indicadores de margem/conversão/produtividade. A suíte passou com 24 testes.
+
+## Estoque — evolução para uso em oficina
+
+- [x] Inventário separado em conferência, envio, aprovação/rejeição, rastreabilidade e auditoria.
+- [x] Locais de armazenagem e transferências atômicas entre origem e destino.
+- [x] Estrutura de lotes com validade, garantia, custo e localização.
+- [x] Requisições internas com solicitação, separação, entrega, consumo e cancelamento.
+- [x] Compatibilidade preservada para o endpoint histórico de inventário físico e contratos de OS, vendas e financeiro.
+- [x] Migrações SQLite versionadas 19 e 20 com transações e inicialização do saldo legado no almoxarifado principal.

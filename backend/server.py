@@ -314,6 +314,28 @@ class Database:
                 except sqlite3.OperationalError:
                     pass
                 self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(18, ?)", (now_iso(),))
+            if not self.conn.execute("SELECT 1 FROM migrations WHERE version=19").fetchone():
+                for column, definition in (("status", "TEXT NOT NULL DEFAULT 'approved'"), ("submitted_at", "TEXT"), ("approved_by", "INTEGER"), ("approved_name", "TEXT"), ("approved_at", "TEXT"), ("rejection_reason", "TEXT")):
+                    try:
+                        self.conn.execute(f"ALTER TABLE inventory_count_sessions ADD COLUMN {column} {definition}")
+                    except sqlite3.OperationalError:
+                        pass
+                self.conn.execute("UPDATE inventory_count_sessions SET status='approved' WHERE status IS NULL OR status=''")
+                self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(19, ?)", (now_iso(),))
+
+            if not self.conn.execute("SELECT 1 FROM migrations WHERE version=20").fetchone():
+                self.conn.executescript("""
+                    CREATE TABLE IF NOT EXISTS stock_locations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'warehouse', active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS stock_item_locations (item_code TEXT NOT NULL, location_id INTEGER NOT NULL, quantity REAL NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY(item_code, location_id), FOREIGN KEY(location_id) REFERENCES stock_locations(id));
+                    CREATE TABLE IF NOT EXISTS stock_lots (id TEXT PRIMARY KEY, item_code TEXT NOT NULL, lot_number TEXT NOT NULL, quantity REAL NOT NULL DEFAULT 0, expiry_date TEXT, warranty_until TEXT, unit_cost REAL NOT NULL DEFAULT 0, location_id INTEGER, received_at TEXT NOT NULL, created_by INTEGER, UNIQUE(item_code, lot_number), FOREIGN KEY(location_id) REFERENCES stock_locations(id));
+                    CREATE TABLE IF NOT EXISTS material_requests (id TEXT PRIMARY KEY, order_id TEXT, requested_by INTEGER NOT NULL, requester_name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'requested', notes TEXT, created_at TEXT NOT NULL, separated_at TEXT, separated_by INTEGER, delivered_at TEXT, delivered_by INTEGER, consumed_at TEXT, cancelled_at TEXT, cancel_reason TEXT);
+                    CREATE TABLE IF NOT EXISTS material_request_items (id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, item_code TEXT NOT NULL, description TEXT NOT NULL, requested_qty REAL NOT NULL, separated_qty REAL NOT NULL DEFAULT 0, delivered_qty REAL NOT NULL DEFAULT 0, consumed_qty REAL NOT NULL DEFAULT 0, lot_id TEXT, FOREIGN KEY(request_id) REFERENCES material_requests(id) ON DELETE CASCADE);
+                """)
+                self.conn.execute("INSERT OR IGNORE INTO stock_locations(name,kind,created_at) VALUES('Almoxarifado principal','warehouse',?)", (now_iso(),))
+                default_location = self.conn.execute("SELECT id FROM stock_locations ORDER BY id LIMIT 1").fetchone()[0]
+                for item in self.conn.execute("SELECT code,stock FROM stock_items").fetchall():
+                    self.conn.execute("INSERT OR IGNORE INTO stock_item_locations(item_code,location_id,quantity,updated_at) VALUES(?,?,?,?)", (item["code"], default_location, float(item["stock"] or 0), now_iso()))
+                self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(20, ?)", (now_iso(),))
 
     def seed(self):
         stamp = now_iso()
@@ -600,6 +622,79 @@ class Database:
             self.audit(actor["id"], "adjust", "stock_item", f"{code} • {previous} → {new_stock}")
         return self.row_dict(self.conn.execute("SELECT * FROM stock_movements WHERE id=?", (movement_id,)).fetchone())
 
+    def stock_locations(self):
+        return [self.row_dict(r) for r in self.conn.execute("SELECT * FROM stock_locations WHERE active=1 ORDER BY name")]
+
+    def stock_transfer(self, data, actor):
+        code = str(data.get("code", "")).strip().upper(); quantity = float(data.get("quantity", 0)); source = int(data.get("sourceLocationId")); target = int(data.get("targetLocationId")); reason = str(data.get("reason") or "Transferência interna")[:300]
+        if not code or quantity <= 0 or source == target: raise ValueError("origem, destino e quantidade válidos são obrigatórios")
+        stamp=now_iso(); transfer_id=f"trf-{secrets.token_hex(8)}"
+        with self.conn:
+            item=self.conn.execute("SELECT * FROM stock_items WHERE code=?",(code,)).fetchone()
+            if not item: raise ValueError("item não encontrado")
+            balance=self.conn.execute("SELECT quantity FROM stock_item_locations WHERE item_code=? AND location_id=?",(code,source)).fetchone()
+            available=float(balance[0] if balance else 0)
+            if available < quantity: raise ValueError("saldo insuficiente no local de origem")
+            self.conn.execute("UPDATE stock_item_locations SET quantity=quantity-?,updated_at=? WHERE item_code=? AND location_id=?",(quantity,stamp,code,source))
+            self.conn.execute("INSERT INTO stock_item_locations(item_code,location_id,quantity,updated_at) VALUES(?,?,?,?) ON CONFLICT(item_code,location_id) DO UPDATE SET quantity=quantity+excluded.quantity,updated_at=excluded.updated_at",(code,target,quantity,stamp))
+            self.record_stock_movement(code,"transfer_out",-quantity,float(item["stock"]),float(item["stock"]),item["cost"],reason,"transfer",transfer_id,actor["id"],stamp)
+            self.record_stock_movement(code,"transfer_in",quantity,float(item["stock"]),float(item["stock"]),item["cost"],reason,"transfer",transfer_id,actor["id"],stamp)
+            self.audit(actor["id"],"stock_transfer","stock",f"{transfer_id} • {code}")
+        return {"id":transfer_id,"code":code,"quantity":quantity,"sourceLocationId":source,"targetLocationId":target}
+
+    def stock_lots(self, code=None):
+        query="SELECT l.*,s.name AS item_name FROM stock_lots l LEFT JOIN stock_items s ON s.code=l.item_code"; args=[]
+        if code: query += " WHERE l.item_code=?"; args.append(code)
+        return [self.row_dict(r) for r in self.conn.execute(query+" ORDER BY l.expiry_date IS NULL,l.expiry_date",args)]
+
+    def create_material_request(self, data, actor):
+        items=data.get("items") or []
+        if not items: raise ValueError("informe pelo menos um material")
+        request_id=f"req-{secrets.token_hex(8)}"; stamp=now_iso()
+        with self.conn:
+            self.conn.execute("INSERT INTO material_requests(id,order_id,requested_by,requester_name,status,notes,created_at) VALUES(?,?,?,?,?,?,?)",(request_id,data.get("orderId"),actor["id"],actor["name"],"requested",str(data.get("notes") or "")[:500],stamp))
+            seen=set()
+            for entry in items:
+                code=str(entry.get("code") or "").strip().upper(); qty=float(entry.get("quantity",0))
+                if not code or qty<=0 or code in seen: raise ValueError("item ou quantidade inválida na requisição")
+                item=self.conn.execute("SELECT name FROM stock_items WHERE code=?",(code,)).fetchone()
+                if not item: raise ValueError(f"item não encontrado: {code}")
+                seen.add(code); self.conn.execute("INSERT INTO material_request_items(request_id,item_code,description,requested_qty) VALUES(?,?,?,?)",(request_id,code,item[0],qty))
+            self.audit(actor["id"],"material_request_create","stock",request_id)
+        return self.material_request(request_id)
+
+    def material_request(self, request_id):
+        row=self.conn.execute("SELECT * FROM material_requests WHERE id=?",(request_id,)).fetchone()
+        if not row: raise ValueError("requisição não encontrada")
+        result=self.row_dict(row); result["items"]=[self.row_dict(x) for x in self.conn.execute("SELECT * FROM material_request_items WHERE request_id=?",(request_id,))]; return result
+
+    def transition_material_request(self, request_id, data, actor):
+        action=str(data.get("action") or ""); stamp=now_iso()
+        with self.conn:
+            row=self.conn.execute("SELECT * FROM material_requests WHERE id=?",(request_id,)).fetchone()
+            if not row: raise ValueError("requisição não encontrada")
+            transitions={"separate":("requested","separated"),"deliver":("separated","delivered"),"consume":("delivered","consumed"),"cancel":(row["status"],"cancelled")}
+            if action not in transitions or row["status"] != transitions[action][0]: raise ValueError("transição de requisição inválida")
+            if action=="separate":
+                for item in self.conn.execute("SELECT * FROM material_request_items WHERE request_id=?",(request_id,)):
+                    self.conn.execute("UPDATE material_request_items SET separated_qty=requested_qty WHERE id=?",(item["id"],))
+                self.conn.execute("UPDATE material_requests SET status='separated',separated_at=?,separated_by=? WHERE id=?",(stamp,actor["id"],request_id))
+            elif action=="deliver":
+                self.conn.execute("UPDATE material_request_items SET delivered_qty=separated_qty WHERE request_id=?",(request_id,)); self.conn.execute("UPDATE material_requests SET status='delivered',delivered_at=?,delivered_by=? WHERE id=?",(stamp,actor["id"],request_id))
+            elif action=="consume":
+                for item in self.conn.execute("SELECT * FROM material_request_items WHERE request_id=?",(request_id,)):
+                    if item["delivered_qty"] <= 0: continue
+                    stock=self.conn.execute("SELECT * FROM stock_items WHERE code=?",(item["item_code"],)).fetchone(); previous=float(stock["stock"] or 0); qty=float(item["delivered_qty"])
+                    if previous < qty: raise ValueError(f"saldo insuficiente: {item['item_code']}")
+                    self.conn.execute("UPDATE stock_items SET stock=stock-? WHERE code=?",(qty,item["item_code"]))
+                    self.record_stock_movement(item["item_code"],"exit",-qty,previous,previous-qty,stock["cost"],"Consumo de requisição interna","material_request",request_id,actor["id"],stamp)
+                    self.conn.execute("UPDATE material_request_items SET consumed_qty=delivered_qty WHERE id=?",(item["id"],))
+                self.conn.execute("UPDATE material_requests SET status='consumed',consumed_at=? WHERE id=?",(stamp,request_id))
+            else:
+                self.conn.execute("UPDATE material_requests SET status='cancelled',cancelled_at=?,cancel_reason=? WHERE id=?",(stamp,str(data.get("reason") or "")[:500],request_id))
+            self.audit(actor["id"],"material_request_"+action,"stock",request_id)
+        return self.material_request(request_id)
+
     def stock_physical_count(self, data, actor):
         counts = data.get("items") or []
         reason = str(data.get("reason") or "Inventário físico").strip()[:300]
@@ -649,6 +744,63 @@ class Database:
             self.audit(actor["id"], "physical_count", "stock", f"{session_id} • {adjusted} ajustes")
         return self.stock_physical_count_details(session_id)
 
+    def stock_physical_count_draft(self, data, actor):
+        counts = data.get("items") or []
+        reason = str(data.get("reason") or "Inventário físico").strip()[:300]
+        if not counts:
+            raise ValueError("informe pelo menos um item para a conferência")
+        session_id = f"inv-{secrets.token_hex(8)}"; stamp = now_iso(); seen = set()
+        totals = [0.0] * 6; checked_items = []
+        with self.conn:
+            self.conn.execute("INSERT INTO inventory_count_sessions(session_id,reason,actor_id,actor_name,created_at,checked,adjusted,total_variance,total_value_variance,positive_variance,negative_variance,positive_value,negative_value,status,submitted_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (session_id, reason, actor["id"], actor["name"], stamp, 0, 0, 0, 0, 0, 0, 0, 0, "draft", None))
+            for entry in counts:
+                code = str(entry.get("code", "")).strip().upper()
+                try: counted = float(entry.get("count", -1))
+                except (TypeError, ValueError): raise ValueError("contagem física inválida")
+                if not code or not math.isfinite(counted) or counted < 0: raise ValueError("contagem física inválida")
+                if code in seen: raise ValueError(f"item duplicado na contagem: {code}")
+                seen.add(code); item = self.conn.execute("SELECT * FROM stock_items WHERE code=?", (code,)).fetchone()
+                if not item: raise ValueError(f"item não encontrado: {code}")
+                previous = float(item["stock"] or 0); cost = float(item["cost"] or 0); variance = round(counted-previous,4); value = round(variance*cost,2)
+                self.conn.execute("INSERT INTO inventory_count_items(session_id,item_code,item_name,unit,previous_stock,counted,variance,unit_cost,value_variance,movement_id) VALUES(?,?,?,?,?,?,?,?,?,NULL)", (session_id, code, item["name"], item["unit"], previous, counted, variance, cost, value))
+                checked_items.append({"code": code, "name": item["name"], "unit": item["unit"], "previous": previous, "counted": counted, "variance": variance, "unitCost": cost, "valueVariance": value})
+                totals[0] += variance; totals[1] += value
+                if variance > 0: totals[2] += variance; totals[4] += value
+                elif variance < 0: totals[3] += abs(variance); totals[5] += abs(value)
+            adjusted = sum(1 for x in checked_items if abs(x["variance"]) >= .0001)
+            self.conn.execute("UPDATE inventory_count_sessions SET checked=?,adjusted=?,total_variance=?,total_value_variance=?,positive_variance=?,negative_variance=?,positive_value=?,negative_value=? WHERE session_id=?", (len(checked_items), adjusted, round(totals[0],4), round(totals[1],2), round(totals[2],4), round(totals[3],4), round(totals[4],2), round(totals[5],2), session_id))
+            self.audit(actor["id"], "physical_count_draft", "stock", f"{session_id} • {adjusted} divergências")
+        return self.stock_physical_count_details(session_id)
+
+    def submit_inventory_count(self, session_id, actor):
+        with self.conn:
+            row = self.conn.execute("SELECT * FROM inventory_count_sessions WHERE session_id=?", (session_id,)).fetchone()
+            if not row: raise ValueError("sessão de inventário não encontrada")
+            if row["status"] != "draft": raise ValueError("somente rascunhos podem ser enviados para aprovação")
+            stamp = now_iso(); self.conn.execute("UPDATE inventory_count_sessions SET status='pending_approval',submitted_at=? WHERE session_id=?", (stamp, session_id)); self.audit(actor["id"], "physical_count_submit", "stock", session_id)
+        return self.stock_physical_count_details(session_id)
+
+    def approve_inventory_count(self, session_id, actor, approved=True, reason=None):
+        if not approved and not str(reason or '').strip(): raise ValueError("informe o motivo da rejeição")
+        with self.conn:
+            row = self.conn.execute("SELECT * FROM inventory_count_sessions WHERE session_id=?", (session_id,)).fetchone()
+            if not row: raise ValueError("sessão de inventário não encontrada")
+            if row["status"] != "pending_approval": raise ValueError("a sessão não está pendente de aprovação")
+            if approved:
+                for item in self.conn.execute("SELECT * FROM inventory_count_items WHERE session_id=?", (session_id,)).fetchall():
+                    if abs(float(item["variance"])) < .0001: continue
+                    current = self.conn.execute("SELECT * FROM stock_items WHERE code=?", (item["item_code"],)).fetchone()
+                    if not current: raise ValueError(f"item não encontrado: {item['item_code']}")
+                    previous = float(current["stock"] or 0); counted = float(item["counted"]); delta = round(counted-previous,4)
+                    movement_id = self.record_stock_movement(item["item_code"], "adjustment", delta, previous, counted, item["unit_cost"], row["reason"], "physical_count", session_id, actor["id"], now_iso())
+                    self.conn.execute("UPDATE stock_items SET stock=? WHERE code=?", (counted, item["item_code"]))
+                    self.conn.execute("UPDATE inventory_count_items SET movement_id=? WHERE id=?", (movement_id, item["id"]))
+                status='approved'; rejection=None
+            else: status='rejected'; rejection=str(reason).strip()[:500]
+            self.conn.execute("UPDATE inventory_count_sessions SET status=?,approved_by=?,approved_name=?,approved_at=?,rejection_reason=? WHERE session_id=?", (status, actor["id"], actor["name"], now_iso(), rejection, session_id))
+            self.audit(actor["id"], "physical_count_approve" if approved else "physical_count_reject", "stock", f"{session_id} • {status}")
+        return self.stock_physical_count_details(session_id)
+
     def stock_physical_count_details(self, session_id):
         row = self.conn.execute("SELECT * FROM inventory_count_sessions WHERE session_id=?", (session_id,)).fetchone()
         if not row:
@@ -666,6 +818,12 @@ class Database:
         result["negativeVariance"] = result.pop("negative_variance")
         result["positiveValue"] = result.pop("positive_value")
         result["negativeValue"] = result.pop("negative_value")
+        result["status"] = result.get("status") or "approved"
+        result["submittedAt"] = result.pop("submitted_at", None)
+        result["approvedBy"] = result.pop("approved_by", None)
+        result["approvedName"] = result.pop("approved_name", None)
+        result["approvedAt"] = result.pop("approved_at", None)
+        result["rejectionReason"] = result.pop("rejection_reason", None)
         for item in result["items"]:
             item["movementId"] = item.pop("movement_id")
             item["code"] = item.pop("item_code")
@@ -1125,6 +1283,13 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return user
 
+    def require_inventory_approval(self):
+        user = self.require_user()
+        if user and not (user["admin"] or "inventory_approve" in user.get("permissions", []) or "manager" in user.get("permissions", [])):
+            self.send_json(403, {"error": "forbidden", "message": "Apenas administradores ou gerentes podem aprovar inventários."})
+            return None
+        return user
+
     def require_orders(self):
         user = self.require_user()
         if user and not (user["admin"] or "orders" in user.get("permissions", [])):
@@ -1236,11 +1401,37 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     self.send_json(400, {"error": "bad_request", "message": str(exc)})
             return
+        if parsed.path == "/api/inventory/locations":
+            user = self.require_inventory()
+            if user: self.send_json(200, {"items": DB.stock_locations()})
+            return
+        if parsed.path == "/api/inventory/lots":
+            user = self.require_inventory()
+            if user:
+                query=parse_qs(parsed.query); self.send_json(200, {"items": DB.stock_lots((query.get("code") or [None])[0])})
+            return
+        if parsed.path == "/api/inventory/material-requests":
+            user = self.require_inventory()
+            if user:
+                rows=DB.conn.execute("SELECT * FROM material_requests ORDER BY created_at DESC LIMIT 200").fetchall(); self.send_json(200, {"items":[DB.row_dict(x) for x in rows]})
+            return
+        if parsed.path.startswith("/api/inventory/material-requests/"):
+            user=self.require_inventory()
+            if user:
+                try: self.send_json(200, {"item": DB.material_request(parsed.path.rstrip("/").split("/")[-1])})
+                except Exception as exc: self.send_json(404,{"error":"not_found","message":str(exc)})
+            return
         if parsed.path == "/api/inventory/movements":
             user = self.require_inventory()
             if user:
                 query = parse_qs(parsed.query); limit = min(500, max(1, int((query.get("limit") or [100])[0])))
                 self.send_json(200, {"items": DB.stock_movements(limit)})
+            return
+        if parsed.path == "/api/inventory/physical-counts":
+            user = self.require_inventory()
+            if user:
+                rows = DB.conn.execute("SELECT session_id,reason,actor_name,created_at,status,submitted_at,approved_name,approved_at,rejection_reason,checked,adjusted,total_value_variance FROM inventory_count_sessions ORDER BY created_at DESC LIMIT 200").fetchall()
+                self.send_json(200, {"items": [DB.row_dict(row) for row in rows]})
             return
         if parsed.path == "/api/inventory/report":
             user = self.require_inventory()
@@ -1511,6 +1702,36 @@ class Handler(BaseHTTPRequestHandler):
                 user = self.require_finance()
                 if user: self.send_json(201, {"item": DB.finance_create_category(data, user), "categories": DB.finance_lists()["categories"]})
                 return
+            if parsed.path == "/api/inventory/locations":
+                user=self.require_inventory()
+                if user:
+                    name=str(data.get("name") or "").strip()
+                    if not name: raise ValueError("nome do local é obrigatório")
+                    with DB.conn: DB.conn.execute("INSERT INTO stock_locations(name,kind,created_at) VALUES(?,?,?)",(name,str(data.get("kind") or "warehouse"),now_iso()))
+                    self.send_json(201,{"items":DB.stock_locations()})
+                return
+            if parsed.path == "/api/inventory/transfer":
+                user=self.require_inventory()
+                if user: self.send_json(200,{"item":DB.stock_transfer(data,user)})
+                return
+            if parsed.path == "/api/inventory/lots":
+                user=self.require_inventory()
+                if user:
+                    code=str(data.get("itemCode") or "").strip().upper(); lot=str(data.get("lotNumber") or "").strip(); qty=float(data.get("quantity",0))
+                    if not code or not lot or qty<=0: raise ValueError("item, lote e quantidade são obrigatórios")
+                    with DB.conn:
+                        DB.conn.execute("INSERT INTO stock_lots(id,item_code,lot_number,quantity,expiry_date,warranty_until,unit_cost,location_id,received_at,created_by) VALUES(?,?,?,?,?,?,?,?,?,?)",(f"lot-{secrets.token_hex(8)}",code,lot,qty,data.get("expiryDate"),data.get("warrantyUntil"),float(data.get("unitCost",0)),data.get("locationId"),now_iso(),user["id"]))
+                    self.send_json(201,{"items":DB.stock_lots(code)})
+                return
+            if parsed.path == "/api/inventory/material-requests":
+                user=self.require_inventory()
+                if user: self.send_json(201,{"item":DB.create_material_request(data,user)})
+                return
+            if parsed.path.startswith("/api/inventory/material-requests/") and parsed.path.endswith("/transition"):
+                user=self.require_inventory()
+                if user:
+                    request_id=parsed.path.rstrip("/").split("/")[-2]; self.send_json(200,{"item":DB.transition_material_request(request_id,data,user)})
+                return
             if parsed.path == "/api/inventory/purchase":
                 user = self.require_inventory()
                 if user: self.send_json(201, DB.stock_purchase(data, user))
@@ -1518,6 +1739,22 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/inventory/adjust":
                 user = self.require_inventory()
                 if user: self.send_json(200, {"item": DB.stock_adjust(data, user), "movements": DB.stock_movements()})
+                return
+            if parsed.path == "/api/inventory/physical-count/draft":
+                user = self.require_inventory()
+                if user: self.send_json(201, {"result": DB.stock_physical_count_draft(data, user)})
+                return
+            if parsed.path.startswith("/api/inventory/physical-count/") and parsed.path.endswith("/submit"):
+                user = self.require_inventory()
+                if user:
+                    session_id = parsed.path.rstrip("/").split("/")[-2]
+                    self.send_json(200, {"result": DB.submit_inventory_count(session_id, user)})
+                return
+            if parsed.path.startswith("/api/inventory/physical-count/") and parsed.path.endswith("/approve"):
+                user = self.require_inventory_approval()
+                if user:
+                    session_id = parsed.path.rstrip("/").split("/")[-2]
+                    self.send_json(200, {"result": DB.approve_inventory_count(session_id, user, bool(data.get("approved", True)), data.get("reason"))})
                 return
             if parsed.path == "/api/inventory/physical-count":
                 user = self.require_inventory()
