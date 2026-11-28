@@ -8,6 +8,7 @@ consumo/reserva de estoque deve ocorrer em uma operação explícita posterior.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 import secrets
 import sqlite3
 from typing import Any, Iterable, Mapping
@@ -335,6 +336,17 @@ class WorkOrderService:
         if not reason:
             raise WorkOrderError("A reversão exige um motivo.")
         order = self.get(order_id)
+        actor = self.conn.execute("SELECT * FROM users WHERE id=?", (actor_id,)).fetchone()
+        if actor is None:
+            raise WorkOrderError("Usuário autorizador não encontrado.")
+        actor_data = dict(actor)
+        authorization_snapshot = {
+            "user_id": actor_id,
+            "name": actor_data.get("name") or "Não informado",
+            "login": actor_data.get("login") or "Não informado",
+            "role": actor_data.get("role") or "Não informado",
+            "authorized_at": self.now(),
+        }
         existing = self.conn.execute("SELECT * FROM work_order_reversals WHERE work_order_id=? AND reversal_type=?", (order_id, reversal_type)).fetchone()
         if existing:
             result = dict(existing)
@@ -348,7 +360,7 @@ class WorkOrderService:
         stock_items = []
         try:
             self.conn.execute("BEGIN IMMEDIATE")
-            self.conn.execute("INSERT INTO work_order_reversals(id,work_order_id,reversal_type,reason,status,reversed_amount,stock_quantity,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)", (reversal_id, order_id, reversal_type, reason, "processing", 0, 0, actor_id, stamp))
+            self.conn.execute("INSERT INTO work_order_reversals(id,work_order_id,reversal_type,reason,status,reversed_amount,stock_quantity,authorized_by,authorized_by_name,authorized_by_login,authorized_by_role,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (reversal_id, order_id, reversal_type, reason, "processing", 0, 0, actor_id, authorization_snapshot["name"], authorization_snapshot["login"], authorization_snapshot["role"], actor_id, stamp))
             finance_exists = self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accounts_receivable'").fetchone() is not None
             if finance_exists:
                 receivables = self.conn.execute("SELECT * FROM accounts_receivable WHERE order_id=? AND status!='cancelled'", (order_id,)).fetchall()
@@ -386,7 +398,8 @@ class WorkOrderService:
             elif finance_exists and self.conn.execute("SELECT 1 FROM work_order_deliveries WHERE work_order_id=?", (order_id,)).fetchone():
                 self.conn.execute("UPDATE work_order_deliveries SET payment_status='pending' WHERE work_order_id=?", (order_id,))
             self.conn.execute("UPDATE work_order_reversals SET status='completed', reversed_amount=?, stock_quantity=? WHERE id=?", (reversed_amount, stock_quantity, reversal_id))
-            self._write_audit(actor_id, "work_order.reversed", "work_order", order_id, stamp, {"reversal_id": reversal_id, "type": reversal_type, "amount": reversed_amount, "stock_quantity": stock_quantity, "reason": reason})
+            audit_detail = {"work_order_id": order_id, "reversal_id": reversal_id, "type": reversal_type, "amount": reversed_amount, "stock_quantity": stock_quantity, "reason": reason, "authorized_by": authorization_snapshot, "order_status_before": order.get("status"), "order_status_after": "cancelled" if reversal_type == "full_cancellation" else order.get("status")}
+            self._write_audit(actor_id, "work_order.reversed", "work_order", order_id, stamp, json.dumps(audit_detail, ensure_ascii=False, sort_keys=True))
             self.conn.commit()
         except Exception:
             self.conn.rollback()
@@ -613,6 +626,8 @@ def ensure_work_order_schema(connection: sqlite3.Connection) -> None:
             id TEXT PRIMARY KEY, work_order_id TEXT NOT NULL, reversal_type TEXT NOT NULL,
             reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'processing',
             reversed_amount REAL NOT NULL DEFAULT 0, stock_quantity REAL NOT NULL DEFAULT 0,
+            authorized_by INTEGER, authorized_by_name TEXT, authorized_by_login TEXT,
+            authorized_by_role TEXT,
             created_by INTEGER NOT NULL, created_at TEXT NOT NULL,
             UNIQUE(work_order_id, reversal_type),
             FOREIGN KEY(work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
@@ -648,6 +663,16 @@ def ensure_work_order_schema(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE work_order_stock_movements ADD COLUMN reversed_at TEXT")
     except sqlite3.OperationalError:
         pass
+    for column, definition in (
+        ("authorized_by", "INTEGER"),
+        ("authorized_by_name", "TEXT"),
+        ("authorized_by_login", "TEXT"),
+        ("authorized_by_role", "TEXT"),
+    ):
+        try:
+            connection.execute(f"ALTER TABLE work_order_reversals ADD COLUMN {column} {definition}")
+        except sqlite3.OperationalError:
+            pass
     connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_work_orders_legacy_source ON work_orders(legacy_source_id) WHERE legacy_source_id IS NOT NULL")
 
 

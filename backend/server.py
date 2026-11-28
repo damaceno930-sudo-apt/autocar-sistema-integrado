@@ -297,6 +297,9 @@ class Database:
             if not self.conn.execute("SELECT 1 FROM migrations WHERE version=15").fetchone():
                 ensure_work_order_schema(self.conn)
                 self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(15, ?)", (now_iso(),))
+            if not self.conn.execute("SELECT 1 FROM migrations WHERE version=16").fetchone():
+                ensure_work_order_schema(self.conn)
+                self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(16, ?)", (now_iso(),))
 
     def seed(self):
         stamp = now_iso()

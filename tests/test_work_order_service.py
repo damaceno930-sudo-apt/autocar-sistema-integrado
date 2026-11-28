@@ -311,6 +311,12 @@ class WorkOrderServiceTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT stock FROM stock_items WHERE code='oil-1'").fetchone()[0], 0)
         reversal = self.service.reverse(order["id"], 1, "full_cancellation", "Cliente cancelou o serviço")
         self.assertEqual(reversal["status"], "completed")
+        self.assertEqual(reversal["authorized_by"], 1)
+        self.assertEqual(reversal["authorized_by_name"], "Administrador")
+        audit = self.db.execute("SELECT detail FROM audit_logs WHERE action='work_order.reversed' ORDER BY id DESC LIMIT 1").fetchone()[0]
+        self.assertIn('"authorized_by"', audit)
+        self.assertIn('"user_id": 1', audit)
+        self.assertIn('"name": "Administrador"', audit)
         self.assertEqual(reversal["stock_items_reversed"], 1)
         self.assertEqual(self.db.execute("SELECT stock FROM stock_items WHERE code='oil-1'").fetchone()[0], 4)
         self.assertEqual(self.db.execute("SELECT status FROM work_orders WHERE id=?", (order["id"],)).fetchone()[0], "cancelled")
