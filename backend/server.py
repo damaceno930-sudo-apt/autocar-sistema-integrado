@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from backend.work_order_service import WorkOrderService, ensure_work_order_schema
+from backend.work_order_service import WorkOrderService, ensure_work_order_schema, migrate_legacy_service_orders
 from backend.quote_service import QuoteService, ensure_quote_schema
 from backend.work_order_inspection_service import WorkOrderInspectionService, ensure_inspection_schema
 from backend.operations_service import OperationsService, ensure_operations_schema
@@ -287,6 +287,13 @@ class Database:
             if not self.conn.execute("SELECT 1 FROM migrations WHERE version=12").fetchone():
                 ensure_operations_schema(self.conn)
                 self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(12, ?)", (now_iso(),))
+            if not self.conn.execute("SELECT 1 FROM migrations WHERE version=13").fetchone():
+                ensure_work_order_schema(self.conn)
+                migrate_legacy_service_orders(self.conn)
+                self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(13, ?)", (now_iso(),))
+            if not self.conn.execute("SELECT 1 FROM migrations WHERE version=14").fetchone():
+                ensure_work_order_schema(self.conn)
+                self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(14, ?)", (now_iso(),))
 
     def seed(self):
         stamp = now_iso()
@@ -748,9 +755,15 @@ class Database:
 
     def sync_relational(self, snapshot: dict, stamp: str | None = None):
         stamp = stamp or now_iso()
-        self.conn.executescript("""
+        preserves_work_orders = bool(self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_orders'").fetchone())
+        cleanup = """
+            DELETE FROM vehicles WHERE id NOT IN (SELECT vehicle_id FROM work_orders);
+            DELETE FROM clients WHERE id NOT IN (SELECT client_id FROM work_orders);
+        """ if preserves_work_orders else """
             DELETE FROM vehicles;
             DELETE FROM clients;
+        """
+        self.conn.executescript(cleanup + """
             DELETE FROM stock_items;
             DELETE FROM service_catalog;
             DELETE FROM service_orders;
@@ -970,7 +983,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/api/health":
-            self.send_json(200, {"ok": True, "app": APP_NAME, "schema": 12})
+            self.send_json(200, {"ok": True, "app": APP_NAME, "schema": 14})
             return
         if parsed.path == "/api/schedule":
             user = self.require_orders()
@@ -1192,6 +1205,34 @@ class Handler(BaseHTTPRequestHandler):
                         order_id, user["id"], data.get("checklist_type", "intake"), data.get("items") or []
                     )
                     self.send_json(200, {"inspection": result})
+                return
+            if parsed.path.startswith("/api/work-orders/") and parsed.path.endswith("/vehicle-condition"):
+                user = self.require_orders()
+                if user:
+                    order_id = parsed.path.rstrip("/").split("/")[-2]
+                    result = WorkOrderInspectionService(DB.conn, DATA_HOME / "files").save_vehicle_condition(order_id, user["id"], data)
+                    self.send_json(200, {"item": result})
+                return
+            if parsed.path.startswith("/api/work-orders/") and parsed.path.endswith("/additional-items"):
+                user = self.require_orders()
+                if user:
+                    order_id = parsed.path.rstrip("/").split("/")[-2]
+                    result = WorkOrderService(DB.conn).add_additional_item(order_id, user["id"], data)
+                    self.send_json(201, {"item": result})
+                return
+            if parsed.path.startswith("/api/work-orders/") and parsed.path.endswith("/authorize-item"):
+                user = self.require_orders()
+                if user:
+                    order_id = parsed.path.rstrip("/").split("/")[-2]
+                    result = WorkOrderService(DB.conn).authorize_item(order_id, data.get("item_id"), user["id"], data.get("decision"), data.get("reason"))
+                    self.send_json(200, {"item": result})
+                return
+            if parsed.path.startswith("/api/work-orders/") and parsed.path.endswith("/time-entries"):
+                user = self.require_orders()
+                if user:
+                    order_id = parsed.path.rstrip("/").split("/")[-2]
+                    result = WorkOrderService(DB.conn).add_time_entry(order_id, user["id"], data)
+                    self.send_json(201, {"item": result})
                 return
             if parsed.path.startswith("/api/work-orders/") and parsed.path.endswith("/diagnosis"):
                 user = self.require_orders()

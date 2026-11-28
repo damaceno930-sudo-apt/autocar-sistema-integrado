@@ -72,6 +72,19 @@ A migração SQLite 12 cria a capacidade operacional e exige a mesma autenticaç
 
 Quando a tabela financeira está disponível, a entrega cria a conta a receber determinística `rec-os-{id}` com `order_id`; `INSERT OR IGNORE` torna a operação idempotente e evita duplicidade em reenvios. A baixa ou parcelamento posterior continua usando os endpoints financeiros existentes.
 
+## Migração de legados e autorização
+
+A migração SQLite 13 converte registros de `service_orders` para `work_orders` sem apagar a tabela antiga. Cada OS migrada recebe `legacy_source_id`, clientes e veículos ausentes são criados com identificação de legado e a migração pode ser executada novamente sem duplicar registros. A sincronização de snapshot preserva clientes e veículos ainda referenciados por OS.
+
+OS criadas com `requires_approval=true` não podem avançar para `approved` sem `customer_authorized_at`. Orçamentos convertidos registram automaticamente a autorização decorrente da decisão aprovada.
+
+- `POST /api/work-orders/{id}/additional-items`: adiciona serviço ou peça adicional;
+- `POST /api/work-orders/{id}/authorize-item`: recebe `item_id`, `decision` (`approved` ou `rejected`) e motivo;
+- `POST /api/work-orders/{id}/vehicle-condition`: recebe `phase` (`intake` ou `delivery`), quilometragem, combustível e avarias;
+- `POST /api/work-orders/{id}/time-entries`: registra mecânico, início/fim, minutos e observações.
+
+A migração 14 cria autorizações de itens e apontamentos de tempo. A entrada em execução bloqueia a OS se houver adicional não autorizado.
+
 ## CRUD financeiro
 
 O módulo financeiro exige administrador ou usuário com a permissão `finance`:

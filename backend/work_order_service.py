@@ -208,6 +208,8 @@ class WorkOrderService:
         initial_observation: str | None = None,
         odometer_in: Any | None = None,
         bay: str | None = None,
+        requires_approval: bool = False,
+        legacy_source_id: str | None = None,
     ) -> dict[str, Any]:
         """Cria uma OS e seu histórico inicial em uma única transação."""
         status = str(status).strip().lower()
@@ -232,8 +234,8 @@ class WorkOrderService:
                         id, client_id, vehicle_id, status, priority, opened_at,
                         expected_delivery_at, odometer_in, customer_complaint,
                         initial_observation, assigned_mechanic_id, bay, subtotal,
-                        total, created_by, updated_by, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        total, requires_approval, legacy_source_id, created_by, updated_by, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         order_id, int(client["id"]), int(vehicle["id"]), status,
                         priority, stamp, expected_delivery_at,
@@ -241,7 +243,8 @@ class WorkOrderService:
                         (customer_complaint or "").strip() or None,
                         (initial_observation or "").strip() or None,
                         mechanic_id, (bay or "").strip() or None,
-                        subtotal, subtotal, actor_id, actor_id, stamp, stamp,
+                        subtotal, subtotal, 1 if requires_approval else 0, legacy_source_id,
+                        actor_id, actor_id, stamp, stamp,
                     ),
                 )
                 for item in normalized_items:
@@ -282,7 +285,7 @@ class WorkOrderService:
             raise InvalidWorkOrderTransition("Status de destino inválido.")
         actor_id = self._validate_actor(actor_id)
         order = self.conn.execute(
-            "SELECT id, status FROM work_orders WHERE id = ?", (order_id,)
+            "SELECT id, status, requires_approval, customer_authorized_at FROM work_orders WHERE id = ?", (order_id,)
         ).fetchone()
         if order is None:
             raise WorkOrderNotFound("Ordem de Serviço não encontrada.")
@@ -291,6 +294,12 @@ class WorkOrderService:
             raise InvalidWorkOrderTransition(
                 f"Transição não permitida: {from_status} → {to_status}."
             )
+        if to_status == "approved" and bool(order["requires_approval"]) and not order["customer_authorized_at"]:
+            raise InvalidWorkOrderTransition("A OS exige aprovação do cliente antes de ser liberada.")
+        if to_status == "in_progress":
+            pending = self.conn.execute("SELECT COUNT(*) FROM work_order_item_authorizations WHERE work_order_id=? AND decision!='approved'", (order_id,)).fetchone()[0]
+            if pending:
+                raise InvalidWorkOrderTransition("Existem serviços adicionais sem autorização do cliente.")
         if to_status == "cancelled" and not (reason or notes):
             raise InvalidWorkOrderTransition("O cancelamento exige motivo ou observação.")
 
@@ -383,6 +392,42 @@ class WorkOrderService:
                 (stamp, item["id"]),
             )
 
+    def add_additional_item(self, order_id: str, actor_id: Any, item: Mapping[str, Any]) -> dict[str, Any]:
+        order = self.get(order_id)
+        actor_id = self._validate_actor(actor_id)
+        normalized = self._normalize_items([item])[0]
+        stamp = self.now()
+        with self.conn:
+            cursor = self.conn.execute(
+                """INSERT INTO work_order_items(work_order_id,item_type,catalog_service_id,stock_item_code,description,quantity,unit,unit_cost,unit_price,discount,total,status,created_by,created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,'planned',?,?)""",
+                (order_id, normalized["item_type"], normalized["catalog_service_id"], normalized["stock_item_code"], normalized["description"], normalized["quantity"], normalized["unit"], normalized["unit_cost"], normalized["unit_price"], normalized["discount"], normalized["total"], actor_id, stamp),
+            )
+            item_id = cursor.lastrowid
+            self._write_audit(actor_id, "work_order.additional_item_created", "work_order", order_id, stamp, {"item_id": item_id})
+        return self.get(order_id)
+
+    def authorize_item(self, order_id: str, item_id: Any, actor_id: Any, decision: str, reason: str | None = None) -> dict[str, Any]:
+        self.get(order_id); actor_id = self._validate_actor(actor_id)
+        decision = str(decision or "").lower()
+        if decision not in {"approved", "rejected"}: raise WorkOrderError("Decisão de item inválida.")
+        item = self.conn.execute("SELECT id FROM work_order_items WHERE id=? AND work_order_id=?", (item_id, order_id)).fetchone()
+        if not item: raise WorkOrderError("Item adicional não encontrado.")
+        with self.conn:
+            self.conn.execute("INSERT INTO work_order_item_authorizations(work_order_id,work_order_item_id,decision,reason,authorized_by,authorized_at) VALUES(?,?,?,?,?,?) ON CONFLICT(work_order_item_id) DO UPDATE SET decision=excluded.decision,reason=excluded.reason,authorized_by=excluded.authorized_by,authorized_at=excluded.authorized_at", (order_id, item_id, decision, reason, actor_id, self.now()))
+            self._write_audit(actor_id, "work_order.additional_item_decided", "work_order", order_id, self.now(), {"item_id": item_id, "decision": decision})
+        return self.get(order_id)
+
+    def add_time_entry(self, order_id: str, actor_id: Any, data: Mapping[str, Any]) -> dict[str, Any]:
+        self.get(order_id); actor_id = self._validate_actor(actor_id)
+        started = str(data.get("started_at") or self.now()); ended = data.get("ended_at")
+        minutes = int(data.get("minutes") or 0)
+        if minutes < 0: raise WorkOrderError("Tempo informado inválido.")
+        with self.conn:
+            cursor = self.conn.execute("INSERT INTO work_order_time_entries(work_order_id,mechanic_id,started_at,ended_at,minutes,notes,created_by) VALUES(?,?,?,?,?,?,?)", (order_id, data.get("mechanic_id"), started, ended, minutes, data.get("notes"), actor_id))
+            self._write_audit(actor_id, "work_order.time_recorded", "work_order", order_id, self.now(), {"entry_id": cursor.lastrowid})
+        return self.get(order_id)
+
     def get(self, order_id: str) -> dict[str, Any]:
         row = self.conn.execute("SELECT * FROM work_orders WHERE id = ?", (order_id,)).fetchone()
         if row is None:
@@ -401,6 +446,8 @@ class WorkOrderService:
                 (order_id,),
             )
         ]
+        result["item_authorizations"] = [dict(item) for item in self.conn.execute("SELECT * FROM work_order_item_authorizations WHERE work_order_id=? ORDER BY id", (order_id,))]
+        result["time_entries"] = [dict(item) for item in self.conn.execute("SELECT * FROM work_order_time_entries WHERE work_order_id=? ORDER BY id", (order_id,))]
         return result
 
     def _write_status_history(
@@ -492,5 +539,66 @@ def ensure_work_order_schema(connection: sqlite3.Connection) -> None:
             FOREIGN KEY(stock_movement_id) REFERENCES stock_movements(id),
             FOREIGN KEY(created_by) REFERENCES users(id)
         );
+        CREATE TABLE IF NOT EXISTS work_order_item_authorizations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, work_order_id TEXT NOT NULL,
+            work_order_item_id INTEGER NOT NULL, decision TEXT NOT NULL,
+            reason TEXT, authorized_by INTEGER NOT NULL, authorized_at TEXT NOT NULL,
+            UNIQUE(work_order_item_id),
+            FOREIGN KEY(work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
+            FOREIGN KEY(work_order_item_id) REFERENCES work_order_items(id) ON DELETE CASCADE,
+            FOREIGN KEY(authorized_by) REFERENCES users(id)
+        );
+        CREATE TABLE IF NOT EXISTS work_order_time_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, work_order_id TEXT NOT NULL,
+            mechanic_id INTEGER, started_at TEXT NOT NULL, ended_at TEXT,
+            minutes INTEGER NOT NULL DEFAULT 0, notes TEXT, created_by INTEGER NOT NULL,
+            FOREIGN KEY(work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
+            FOREIGN KEY(mechanic_id) REFERENCES users(id), FOREIGN KEY(created_by) REFERENCES users(id)
+        );
         """
     )
+    for column, definition in (
+        ("requires_approval", "INTEGER NOT NULL DEFAULT 0"),
+        ("legacy_source_id", "TEXT"),
+    ):
+        try:
+            connection.execute(f"ALTER TABLE work_orders ADD COLUMN {column} {definition}")
+        except sqlite3.OperationalError:
+            pass
+    connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_work_orders_legacy_source ON work_orders(legacy_source_id) WHERE legacy_source_id IS NOT NULL")
+
+
+
+
+def migrate_legacy_service_orders(connection: sqlite3.Connection) -> int:
+    """Converte service_orders sem apagar a tabela legada e sem duplicar registros."""
+    if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_orders'").fetchone():
+        return 0
+    actor = connection.execute("SELECT id FROM users ORDER BY admin DESC, id LIMIT 1").fetchone()
+    if not actor:
+        return 0
+    service = WorkOrderService(connection)
+    migrated = 0
+    for row in connection.execute("SELECT * FROM service_orders ORDER BY created_at, id").fetchall():
+        source_id = str(row["id"] or "").strip()
+        if not source_id or connection.execute("SELECT 1 FROM work_orders WHERE legacy_source_id=?", (source_id,)).fetchone():
+            continue
+        client_id = row["client_id"]
+        if not client_id or not connection.execute("SELECT 1 FROM clients WHERE id=?", (client_id,)).fetchone():
+            client_id = connection.execute("SELECT COALESCE(MAX(id),0)+1 FROM clients").fetchone()[0]
+            connection.execute("INSERT INTO clients(id, type, name) VALUES (?, 'PF', ?)", (client_id, row["customer"] or "Cliente legado"))
+        plate = str(row["plate"] or f"LEG-{source_id[-8:]}")[:20]
+        vehicle = connection.execute("SELECT id FROM vehicles WHERE client_id=? AND plate=?", (client_id, plate)).fetchone()
+        if vehicle:
+            vehicle_id = vehicle[0]
+        else:
+            if connection.execute("SELECT 1 FROM vehicles WHERE plate=?", (plate,)).fetchone():
+                plate = f"LEG-{source_id[-12:]}"[:20]
+            vehicle_id = connection.execute("SELECT COALESCE(MAX(id),0)+1 FROM vehicles").fetchone()[0]
+            connection.execute("INSERT INTO vehicles(id, client_id, plate, brand, model) VALUES (?, ?, ?, ?, ?)", (vehicle_id, client_id, plate, row["vehicle"], row["vehicle"]))
+        item = {"item_type": "service", "description": row["service"] or "Serviço legado", "quantity": 1, "unit_price": float(row["total"] or 0)}
+        order = service.create(client_id=client_id, vehicle_id=vehicle_id, actor_id=actor[0], items=[item], status="draft", legacy_source_id=source_id)
+        connection.execute("INSERT INTO audit_logs(user_id, action, entity, detail, created_at) VALUES (?, ?, ?, ?, ?)", (actor[0], "legacy.migrated", "work_order", f"{source_id} -> {order['id']}", service.now()))
+        migrated += 1
+    connection.commit()
+    return migrated

@@ -171,8 +171,13 @@ class QuoteService:
         order = self.work_orders.create(
             client_id=quote["client_id"], vehicle_id=quote["vehicle_id"],
             actor_id=actor_id, mechanic_id=mechanic_id,
-            status="waiting_approval", items=items,
+            status="waiting_approval", items=items, requires_approval=True,
         )
+        with self.conn:
+            self.conn.execute(
+                "UPDATE work_orders SET customer_authorized_at=?, customer_authorized_by=? WHERE id=?",
+                (self._now(), str(actor_id), order["id"]),
+            )
         order = self.work_orders.transition(
             order["id"], to_status="approved", actor_id=actor_id,
             reason=f"Convertida do orçamento {quote_id}",

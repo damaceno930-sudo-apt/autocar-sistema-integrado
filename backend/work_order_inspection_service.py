@@ -87,6 +87,23 @@ class WorkOrderInspectionService:
             self._audit(actor_id, "work_order.diagnosis_saved", order_id, stamp)
         return self.get(order_id)
 
+    def save_vehicle_condition(self, order_id: str, actor_id: Any, data: Mapping[str, Any]) -> dict[str, Any]:
+        order_id = self._ensure_order(order_id)
+        actor_id = self._actor(actor_id)
+        phase = str(data.get("phase") or "intake").lower()
+        if phase not in {"intake", "delivery"}:
+            raise WorkOrderError("Fase da inspeção inválida.")
+        mileage = data.get("mileage")
+        if mileage is not None and float(mileage) < 0:
+            raise WorkOrderError("Quilometragem inválida.")
+        suffix = "in" if phase == "intake" else "out"
+        observation = "initial_observation" if phase == "intake" else "final_observation"
+        stamp = WorkOrderService.now()
+        with self.conn:
+            self.conn.execute(f"UPDATE work_orders SET odometer_{suffix}=?, fuel_level_{suffix}=?, {observation}=?, updated_by=?, updated_at=? WHERE id=?", (mileage, data.get("fuel_level"), data.get("damages"), actor_id, stamp, order_id))
+            self._audit(actor_id, "work_order.vehicle_condition_saved", order_id, stamp)
+        return self.work_orders.get(order_id)
+
     def save_attachment(self, order_id: str, actor_id: Any, data: Mapping[str, Any]) -> dict[str, Any]:
         order_id = self._ensure_order(order_id)
         actor_id = self._actor(actor_id)

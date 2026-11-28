@@ -26,7 +26,7 @@ Evoluir o Auto Car para uma operação completa de oficina mecânica, executando
 - [x] Expor `POST /api/work-orders/{id}/transition`.
 - [x] Baixar peças ao entrar em `in_progress`.
 - [x] Adicionar testes HTTP dos três endpoints.
-- [ ] Migrar registros legados de `service_orders`.
+- [x] Migrar registros legados de `service_orders`.
 
 **Critério de aceite:** criar uma OS pela API, avançar até execução, baixar peças em uma transação e consultar o histórico completo.
 
@@ -35,8 +35,8 @@ Evoluir o Auto Car para uma operação completa de oficina mecânica, executando
 - [x] Criar `quotes` e `quote_items` em migração.
 - [x] Criar serviço de orçamento e aprovação parcial/total.
 - [x] Converter orçamento aprovado em OS.
-- [ ] Impedir execução sem aprovação quando a OS exigir orçamento.
-- [ ] Adicionar autorização de serviços adicionais.
+- [x] Impedir execução sem aprovação quando a OS exigir orçamento.
+- [x] Adicionar autorização de serviços adicionais.
 - [x] Criar testes de aprovação, recusa, expiração e conversão.
 
 ### Etapa 3 — Tela operacional da OS
@@ -50,10 +50,10 @@ Evoluir o Auto Car para uma operação completa de oficina mecânica, executando
 ### Etapa 4 — Entrada, diagnóstico e execução
 
 - [x] Checklist de entrada e saída.
-- [ ] Quilometragem, combustível e avarias.
+- [x] Quilometragem, combustível e avarias.
 - [x] Diagnóstico técnico e solução executada.
 - [x] Fotos e anexos locais.
-- [ ] Baia, prioridade e apontamento de tempo.
+- [x] Baia, prioridade e apontamento de tempo.
 
 ### Etapa 5 — Agenda e capacidade
 
@@ -73,8 +73,8 @@ Evoluir o Auto Car para uma operação completa de oficina mecânica, executando
 
 ### Etapa 7 — Gestão, segurança e operação
 
-- [x] Indicadores de ticket e tempo de ciclo, agenda, no-show e garantias.
-- [x] Relatório operacional inicial via `/api/metrics`.
+- [x] Indicadores de ticket, margem, conversão, tempo de ciclo, agenda, no-show e garantias.
+- [x] Relatório operacional inicial via `/api/metrics`, incluindo apontamento e produtividade.
 - [x] Testes transacionais dos novos fluxos e migração em banco novo.
 - [x] Backup/restauração existentes revisados na auditoria da API.
 - [x] Revisão de credenciais demonstrativas e modo produção.
@@ -107,4 +107,6 @@ Implementados o serviço de domínio, consumo transacional de peças, tabelas da
 
 **Etapas 5 a 7 — concluídas:** a migração 12 e `OperationsService` adicionaram agenda com conflito por mecânico/baia, confirmação, reagendamento, no-show, conversão em OS, termo de entrega, conta a receber idempotente, garantias, lembretes, histórico por veículo e `/api/metrics`. Foram adicionados testes unitários de conflito, conversão, entrega, garantia e lembrete. A suíte final desta etapa passou com 22 testes.
 
-**Pendências deliberadamente mantidas para uma próxima iteração:** migração automática de registros legados de `service_orders`, autorização de serviços adicionais, impressão A4 da OS com itens/autorização, apontamento detalhado de tempo, margem/conversão/produtividade e validação física em Windows/Ubuntu. Os contratos novos estão disponíveis na API e documentados no README do backend.
+**Pendências deliberadamente mantidas para uma próxima iteração:** impressão A4 da OS com itens/autorização, tela frontend dedicada para agenda/indicadores/adicionais, notificações de lembretes, testes físicos em Windows/Ubuntu e testes de interrupção/restauração em máquinas reais. Os contratos novos estão disponíveis na API e documentados no README do backend.
+
+**Iteração seguinte — backend concluído:** migrações 13 e 14, conversão idempotente de legados, aprovação obrigatória, autorização de serviços adicionais, condição completa do veículo, apontamento de tempo e indicadores de margem/conversão/produtividade. A suíte passou com 24 testes.

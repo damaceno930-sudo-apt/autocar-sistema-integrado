@@ -128,7 +128,11 @@ class OperationsService:
     def metrics(self) -> dict:
         row = self.conn.execute("SELECT COUNT(*) AS total, COALESCE(SUM(total),0) AS revenue, COALESCE(AVG(total),0) AS ticket FROM work_orders WHERE status NOT IN ('cancelled','draft')").fetchone()
         cycle = self.conn.execute("SELECT COALESCE(AVG((julianday(updated_at)-julianday(created_at))*24),0) AS hours FROM work_orders WHERE status IN ('delivered','ready')").fetchone()
-        return {"work_orders": int(row["total"]), "revenue": round(float(row["revenue"]), 2), "average_ticket": round(float(row["ticket"]), 2), "average_cycle_hours": round(float(cycle["hours"]), 2), "appointments": int(self.conn.execute("SELECT COUNT(*) FROM appointments WHERE status NOT IN ('cancelled','no_show')").fetchone()[0]), "no_shows": int(self.conn.execute("SELECT COUNT(*) FROM appointments WHERE status='no_show'").fetchone()[0]), "active_warranties": int(self.conn.execute("SELECT COUNT(*) FROM warranties WHERE status='active'").fetchone()[0])}
+        margin = self.conn.execute("SELECT COALESCE(SUM(margin_total),0) AS value FROM work_orders WHERE status NOT IN ('cancelled','draft')").fetchone()[0]
+        quotes = self.conn.execute("SELECT COUNT(*) AS total, SUM(CASE WHEN status IN ('approved','partially_approved','converted') THEN 1 ELSE 0 END) AS approved FROM quotes").fetchone()
+        minutes = self.conn.execute("SELECT COALESCE(SUM(minutes),0) FROM work_order_time_entries").fetchone()[0]
+        productivity = [dict(item) for item in self.conn.execute("SELECT mechanic_id, COUNT(*) AS entries, COALESCE(SUM(minutes),0) AS minutes FROM work_order_time_entries GROUP BY mechanic_id ORDER BY minutes DESC")]
+        return {"work_orders": int(row["total"]), "revenue": round(float(row["revenue"]), 2), "margin": round(float(margin), 2), "average_ticket": round(float(row["ticket"]), 2), "average_cycle_hours": round(float(cycle["hours"]), 2), "quote_conversion_rate": round((float(quotes["approved"] or 0) / int(quotes["total"]) * 100) if quotes["total"] else 0, 2), "recorded_minutes": int(minutes), "productivity": productivity, "appointments": int(self.conn.execute("SELECT COUNT(*) FROM appointments WHERE status NOT IN ('cancelled','no_show')").fetchone()[0]), "no_shows": int(self.conn.execute("SELECT COUNT(*) FROM appointments WHERE status='no_show'").fetchone()[0]), "active_warranties": int(self.conn.execute("SELECT COUNT(*) FROM warranties WHERE status='active'").fetchone()[0])}
 
 
 def ensure_operations_schema(connection: sqlite3.Connection) -> None:

@@ -285,6 +285,25 @@ class WorkOrderServiceTests(unittest.TestCase):
         self.assertEqual(reminder["status"], "pending")
         self.assertEqual(self.operations.metrics()["active_warranties"], 1)
 
+    def test_required_approval_and_additional_item_authorization(self):
+        order = self.service.create(client_id=10, vehicle_id=20, actor_id=1, items=self.payload(), requires_approval=True)
+        with self.assertRaisesRegex(InvalidWorkOrderTransition, "aprovação"):
+            self.service.transition(order["id"], to_status="approved", actor_id=1)
+        self.db.execute("UPDATE work_orders SET customer_authorized_at=?, customer_authorized_by=? WHERE id=?", (WorkOrderService.now(), "cliente", order["id"]))
+        order = self.service.transition(order["id"], to_status="approved", actor_id=1)
+        self.assertEqual(order["status"], "approved")
+        order = self.service.add_additional_item(order["id"], 1, {"item_type": "service", "description": "Serviço extra", "quantity": 1, "unit_price": 50})
+        item_id = order["items"][-1]["id"]
+        order = self.service.authorize_item(order["id"], item_id, 1, "approved", "Cliente confirmou")
+        self.assertEqual(order["item_authorizations"][0]["decision"], "approved")
+
+    def test_vehicle_condition_and_time_entry_are_persisted(self):
+        order = self.service.create(client_id=10, vehicle_id=20, actor_id=1, items=self.payload())
+        result = self.inspection.save_vehicle_condition(order["id"], 1, {"phase": "intake", "mileage": 12345, "fuel_level": "1/2", "damages": "Risco na porta"})
+        self.assertEqual(result["odometer_in"], 12345.0)
+        result = self.service.add_time_entry(order["id"], 2, {"mechanic_id": 2, "minutes": 90, "notes": "Diagnóstico"})
+        self.assertEqual(result["time_entries"][0]["minutes"], 90)
+
 
 if __name__ == "__main__":
     unittest.main()
