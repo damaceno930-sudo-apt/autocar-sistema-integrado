@@ -83,7 +83,7 @@ class BackendApiTests(unittest.TestCase):
             ],
         }
         status, data, _ = self.request("/api/inventory/physical-count", "POST", payload, self.token)
-        self.assertEqual(status, 200, data)
+        self.assertEqual(status, 201, data)
         session = data["result"]
         self.assertEqual(session["checked"], 3)
         self.assertEqual(session["adjusted"], 2)
@@ -94,6 +94,8 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(len(session["items"]), 3)
         self.assertEqual(session["items"][2]["variance"], 0.0)
         self.assertEqual(session["actorName"], "Administrador")
+        self.assertEqual(session["status"], "draft")
+        self.assertEqual(backend.DB.conn.execute("SELECT stock FROM stock_items WHERE code='FO-153'").fetchone()[0], 18)
 
         status, retrieved, _ = self.request(f"/api/inventory/physical-count/{session['sessionId']}", token=self.token)
         self.assertEqual(status, 200, data)
@@ -316,6 +318,17 @@ class BackendApiTests(unittest.TestCase):
         status, body, _ = self.request("/api/inventory/physical-count/inv-not-real")
         self.assertEqual(status, 401)
         self.assertEqual(body["error"], "unauthorized")
+
+    def test_inventory_counter_cannot_approve_own_session(self):
+        payload = {"reason": "Conferência segregada", "items": [{"code": "FO-153", "count": 18}]}
+        status, draft, _ = self.request("/api/inventory/physical-count/draft", "POST", payload, self.token)
+        self.assertEqual(status, 201, draft)
+        session_id = draft["result"]["sessionId"]
+        status, submitted, _ = self.request(f"/api/inventory/physical-count/{session_id}/submit", "POST", {}, self.token)
+        self.assertEqual(status, 200, submitted)
+        status, rejected, _ = self.request(f"/api/inventory/physical-count/{session_id}/approve", "POST", {"approved": True}, self.token)
+        self.assertEqual(status, 400, rejected)
+        self.assertIn("conferente", rejected["message"])
 
     def test_work_order_api_creates_transitions_and_consumes_parts(self):
         payload = {

@@ -133,7 +133,7 @@ Na aba Relatórios, a opção “Imprimir / salvar PDF” monta um documento A4 
 
 O estoque registra movimentações em `stock_movements`: entradas de compras/XML, saídas de vendas, devoluções de cancelamentos e ajustes manuais. Cada registro guarda código, quantidade, saldo anterior, saldo resultante, custo, motivo, referência, usuário e data.
 
-O inventário físico em lote usa uma única sessão identificada, valida todos os códigos e contagens dentro de uma transação SQLite e só registra divergências reais. Itens sem diferença permanecem sem nova movimentação; cada ajuste guarda a sessão, o motivo, o usuário e os saldos anterior/resultante.
+O inventário físico em lote usa uma única sessão identificada, valida todos os códigos e contagens dentro de uma transação SQLite e só registra divergências reais. Itens sem diferença permanecem sem nova movimentação; cada ajuste guarda a sessão, o motivo, o usuário e os saldos anterior/resultante. A aplicação do ajuste exige aprovação de um segundo usuário autorizado.
 
 ## Builds nativos do backend
 
@@ -165,7 +165,7 @@ Cada requisição é serializada sobre a conexão SQLite compartilhada, os token
 
 ### Evolução do estoque para operação de oficina
 
-A migração 19 adiciona o fluxo de inventário com os estados `draft`, `pending_approval`, `approved` e `rejected`. O endpoint legado `POST /api/inventory/physical-count` permanece compatível e aplica imediatamente como operação histórica; o fluxo recomendado usa `POST /api/inventory/physical-count/draft`, `POST /api/inventory/physical-count/{sessionId}/submit` e `POST /api/inventory/physical-count/{sessionId}/approve` com `{approved:true}` ou `{approved:false,reason:"..."}`. A aprovação exige administrador, gerente ou a permissão `inventory_approve`, é transacional e idempotente por estado.
+A migração 19 adiciona o fluxo de inventário com os estados `draft`, `pending_approval`, `approved` e `rejected`. O endpoint legado `POST /api/inventory/physical-count` permanece compatível como entrada de conferência, mas agora também cria um rascunho para não contornar a dupla validação; o fluxo recomendado usa `POST /api/inventory/physical-count/draft`, `POST /api/inventory/physical-count/{sessionId}/submit` e `POST /api/inventory/physical-count/{sessionId}/approve` com `{approved:true}` ou `{approved:false,reason:"..."}`. A aprovação exige administrador, gerente ou a permissão `inventory_approve`, é transacional, idempotente por estado e rejeita o próprio conferente.
 
 A migração 20 cria `stock_locations`, `stock_item_locations` e `stock_lots`. O estoque legado é associado automaticamente ao local “Almoxarifado principal”. Os contratos são `GET/POST /api/inventory/locations`, `POST /api/inventory/transfer` (origem, destino, código e quantidade), `GET/POST /api/inventory/lots` e `GET /api/inventory/lots?code=...`. Transferências registram saída e entrada com a mesma referência, sem alterar o saldo global do item.
 

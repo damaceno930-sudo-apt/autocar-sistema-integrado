@@ -873,6 +873,7 @@ class Database:
             row = self.conn.execute("SELECT * FROM inventory_count_sessions WHERE session_id=?", (session_id,)).fetchone()
             if not row: raise ValueError("sessão de inventário não encontrada")
             if row["status"] != "pending_approval": raise ValueError("a sessão não está pendente de aprovação")
+            if row["actor_id"] is not None and int(row["actor_id"]) == int(actor["id"]): raise PermissionError("o conferente não pode aprovar ou rejeitar a própria conferência")
             if approved:
                 for item in self.conn.execute("SELECT * FROM inventory_count_items WHERE session_id=?", (session_id,)).fetchall():
                     if abs(float(item["variance"])) < .0001: continue
@@ -1909,7 +1910,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/inventory/physical-count":
                 user = self.require_inventory()
-                if user: self.send_json(200, {"result": DB.stock_physical_count(data, user), "movements": DB.stock_movements()})
+                if user: self.send_json(201, {"result": DB.stock_physical_count_draft(data, user), "movements": DB.stock_movements()})
                 return
             if parsed.path == "/api/finance/receivables":
                 user = self.require_finance()

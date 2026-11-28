@@ -143,3 +143,15 @@ Implementados o serviço de domínio, consumo transacional de peças, tabelas da
 - [x] Ações operacionais de inventário, transferência, lote e requisição no Electron.
 - [x] Health check compatível com `schema` legado e `databaseSchema` real.
 - [x] Regressão completa executada antes da sincronização.
+
+## Resultado da auditoria final — 2026-11-28
+
+- [x] `npm run check`, `py_compile`, `node --check`, `unittest` e `git diff --check` executados com sucesso.
+- [x] Suíte completa aprovada com 34 testes.
+- [x] Migrações 1 a 21 verificadas em banco novo, sem versões ausentes; 46 tabelas críticas inicializadas.
+- [x] Autenticação, sessões persistentes, expiração, revogação, troca/reset de senha, permissões, auditoria e último administrador revisados.
+- [x] OS, vendas, financeiro, compras, saldos por local, lotes, requisições e snapshots revisados quanto à atomicidade e rastreabilidade.
+- [x] Achado corrigido: o endpoint legado de inventário aplicava ajustes sem aprovação. Ele agora cria rascunho e mantém o contrato HTTP de entrada.
+- [x] Achado corrigido: o conferente podia aprovar a própria sessão. O backend rejeita autoaprovação/autorrejeição e o Electron oculta essas ações.
+- [x] Achado corrigido: o frontend alterava visualmente o saldo ao salvar rascunho. O saldo permanece inalterado até a aprovação.
+- [ ] Validação em máquinas físicas Windows e Ubuntu permanece como atividade operacional de implantação, não reproduzível neste ambiente.
