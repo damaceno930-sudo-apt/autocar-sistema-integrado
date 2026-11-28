@@ -342,6 +342,72 @@ class Database:
     def all_users(self):
         return [self.user(row) for row in self.conn.execute("SELECT * FROM users ORDER BY id")]
 
+    @staticmethod
+    def validate_user_password(password: str) -> str:
+        password = str(password or "")
+        if len(password) < 8:
+            raise ValueError("A senha deve possuir pelo menos 8 caracteres.")
+        return password
+
+    def create_user(self, data: dict, actor: dict) -> dict:
+        if not actor.get("admin"):
+            raise PermissionError("Apenas administradores podem criar usuários.")
+        name = str(data.get("name") or "").strip()
+        login = str(data.get("login") or "").strip().lower()
+        role = str(data.get("role") or "Usuário").strip()[:80]
+        password = self.validate_user_password(data.get("password"))
+        if not name or not login:
+            raise ValueError("Nome e login são obrigatórios.")
+        if self.conn.execute("SELECT 1 FROM users WHERE lower(login)=lower(?)", (login,)).fetchone():
+            raise ValueError("Este login já está em uso.")
+        admin = int(bool(data.get("admin")))
+        permissions = [str(item) for item in (data.get("permissions") or []) if str(item).strip()]
+        if admin:
+            permissions = ["all"]
+        salt, digest = password_hash(password)
+        stamp = now_iso()
+        try:
+            with self.conn:
+                cursor = self.conn.execute("INSERT INTO users(name,login,password_salt,password_hash,role,admin,is_mechanic,permissions_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)", (name, login, salt, digest, role, admin, int(bool(data.get("isMechanic"))), json_text(permissions), stamp, stamp))
+                user_id = cursor.lastrowid
+                self.audit(actor["id"], "create", "user", str(user_id))
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("Não foi possível criar o usuário.") from exc
+        return self.user(self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
+
+    def update_user(self, user_id: int, data: dict, actor: dict) -> dict:
+        if not actor.get("admin"):
+            raise PermissionError("Apenas administradores podem alterar usuários.")
+        row = self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row:
+            raise ValueError("Usuário não encontrado.")
+        name = str(data.get("name", row["name"]) or "").strip()
+        login = str(data.get("login", row["login"]) or "").strip().lower()
+        role = str(data.get("role", row["role"]) or "Usuário").strip()[:80]
+        admin = int(bool(data.get("admin", row["admin"])))
+        is_mechanic = int(bool(data.get("isMechanic", row["is_mechanic"])))
+        permissions = [str(item) for item in (data.get("permissions", json.loads(row["permissions_json"] or "[]")) or []) if str(item).strip()]
+        if admin:
+            permissions = ["all"]
+        if not name or not login:
+            raise ValueError("Nome e login são obrigatórios.")
+        duplicate = self.conn.execute("SELECT 1 FROM users WHERE lower(login)=lower(?) AND id!=?", (login, user_id)).fetchone()
+        if duplicate:
+            raise ValueError("Este login já está em uso.")
+        if row["admin"] and not admin and self.conn.execute("SELECT COUNT(*) FROM users WHERE admin=1").fetchone()[0] <= 1:
+            raise ValueError("O último administrador não pode perder o acesso administrativo.")
+        password_fields = ""
+        values = [name, login, role, admin, is_mechanic, json_text(permissions), now_iso()]
+        if data.get("password") is not None and str(data.get("password")) != "":
+            salt, digest = password_hash(self.validate_user_password(data.get("password")))
+            password_fields = ", password_salt=?, password_hash=?"
+            values.extend([salt, digest])
+        values.append(user_id)
+        with self.conn:
+            self.conn.execute(f"UPDATE users SET name=?,login=?,role=?,admin=?,is_mechanic=?,permissions_json=?,updated_at=?{password_fields} WHERE id=?", values)
+            self.audit(actor["id"], "update", "user", str(user_id))
+        return self.user(self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
+
     def snapshot(self, current_user=None) -> dict:
         result = {row["key"]: json.loads(row["value"]) for row in self.conn.execute("SELECT key,value FROM app_state")}
         result["users"] = self.all_users()
@@ -1065,6 +1131,13 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     self.send_json(404, {"error": "not_found", "message": str(exc)})
             return
+        if parsed.path == "/api/users":
+            user = self.require_user()
+            if user and user["admin"]:
+                self.send_json(200, {"items": DB.all_users()})
+            elif user:
+                self.send_json(403, {"error": "forbidden", "message": "Apenas administradores podem gerenciar usuários."})
+            return
         if parsed.path == "/api/state":
             user = self.require_user()
             if user: self.send_json(200, {"user": user, "state": DB.snapshot(user)})
@@ -1167,6 +1240,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             user = self.require_user()
             if not user: return
+            if parsed.path == "/api/users":
+                if not user["admin"]:
+                    self.send_json(403, {"error": "forbidden", "message": "Apenas administradores podem criar usuários."})
+                    return
+                self.send_json(201, {"item": DB.create_user(data, user)})
+                return
             if parsed.path == "/api/schedule":
                 user = self.require_orders()
                 if user: self.send_json(201, {"item": OperationsService(DB.conn).create_appointment(user["id"], data)})
@@ -1384,6 +1463,19 @@ class Handler(BaseHTTPRequestHandler):
     @serialized_request
     def do_PUT(self):
         parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/users/"):
+            user = self.require_user()
+            if not user: return
+            if not user["admin"]:
+                self.send_json(403, {"error": "forbidden", "message": "Apenas administradores podem alterar usuários."})
+                return
+            try:
+                data = json.loads(body_bytes(self).decode("utf-8"))
+                user_id = int(parsed.path.rstrip("/").split("/")[-1])
+                self.send_json(200, {"item": DB.update_user(user_id, data, user)})
+            except Exception as exc:
+                self.send_json(400, {"error": "bad_request", "message": str(exc)})
+            return
         if parsed.path.startswith("/api/finance/receivables/") or parsed.path.startswith("/api/finance/payables/"):
             user = self.require_finance()
             if not user: return

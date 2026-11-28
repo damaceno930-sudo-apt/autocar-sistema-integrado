@@ -25,12 +25,17 @@ A API fica em `http://127.0.0.1:8765` e o banco padrão em `~/.autocar-sistema/a
 - `GET /api/health`
 - `POST /api/auth/login`
 - `POST /api/auth/logout`
+- `GET /api/users`: lista usuários sem senha, salt ou hash; exclusivo para administradores;
+- `POST /api/users`: cria usuário com senha protegida por PBKDF2; exclusivo para administradores;
+- `PUT /api/users/{id}`: atualiza perfil, permissões, mecânico e opcionalmente a senha; exclusivo para administradores;
 - `GET /api/state`
 - `PUT /api/state`
 - `GET /api/backup/sqlite`
 - `GET /api/backup/json`
 - `POST /api/backup/import`
 - `POST /api/admin/clear`
+
+O gerenciamento de credenciais usa a API dedicada de usuários. Senhas, salts e hashes não fazem parte das respostas nem do snapshot geral. A senha exige pelo menos oito caracteres, logins são únicos e a API impede que o último administrador perca o acesso administrativo.
 
 ## Ordens de serviço e orçamentos
 

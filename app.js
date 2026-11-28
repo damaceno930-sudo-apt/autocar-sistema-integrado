@@ -789,7 +789,7 @@ function bindEvents() {
     if (event.target.dataset.saleDiscount) { const item = state.saleCart.find((entry) => entry.id === event.target.dataset.saleDiscount); if (item) { item.discount = Math.max(0, Number(event.target.value) || 0); renderView(); } }
     if (event.target.dataset.toggleMechanic) { const user = state.users.find((item) => item.id === Number(event.target.dataset.toggleMechanic)); if (user && !user.admin && state.currentUser?.admin) { user.isMechanic = event.target.checked; renderView(); showToast(`${user.name} ${user.isMechanic ? 'foi habilitado' : 'foi retirado'} da equipe mecânica.`); } }
   });
-  document.getElementById('new-user-form').addEventListener('submit', (event) => {
+  document.getElementById('new-user-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!state.currentUser?.admin) { closeUserModal(); showToast('Apenas o administrador pode criar novos logins.', 'error'); return; }
     const data = new FormData(event.target);
@@ -799,8 +799,15 @@ function bindEvents() {
     const roleNames = { reception: 'Recepção', technician: 'Técnico', finance: 'Financeiro', manager: 'Gestor', admin: 'Administrador' };
     const admin = role === 'admin';
     const permissions = admin ? ['all'] : [...document.querySelectorAll('#permission-grid input[name="permission"]:checked')].map((input) => input.value);
-    state.users.push({ id: state.users.length + 1, name: data.get('name'), login: loginValue, password: data.get('password'), role: roleNames[role], admin, isMechanic: false, permissions });
-    event.target.reset(); closeUserModal(); renderView(); showToast(`Login de ${String(data.get('name')).split(' ')[0]} criado com sucesso.`);
+    try {
+      if (backendOnline) {
+        const result = await apiRequest('/users', { method: 'POST', body: { name: data.get('name'), login: loginValue, password: data.get('password'), role: roleNames[role], admin, isMechanic: false, permissions } });
+        state.users.push(result.item);
+      } else {
+        state.users.push({ id: state.users.length + 1, name: data.get('name'), login: loginValue, password: data.get('password'), role: roleNames[role], admin, isMechanic: false, permissions });
+      }
+      event.target.reset(); closeUserModal(); renderView(); showToast(`Login de ${String(data.get('name')).split(' ')[0]} criado com sucesso.`);
+    } catch (error) { showToast(error.message, 'error'); }
   });
   document.addEventListener('submit', (event) => {
     if (event.target.id !== 'new-service-form') return;

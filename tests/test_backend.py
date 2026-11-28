@@ -182,6 +182,32 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(status, 429)
         self.assertEqual(body["error"], "rate_limited")
 
+    def test_dedicated_user_api_never_exposes_credentials(self):
+        payload = {"name": "Oficina API", "login": "api.user", "password": "senha-segura-123", "role": "Gestor", "admin": False, "isMechanic": True, "permissions": ["dashboard", "orders"]}
+        status, body, _ = self.request("/api/users", "POST", payload, self.token)
+        self.assertEqual(status, 201, body)
+        self.assertNotIn("password", body["item"])
+        self.assertNotIn("password_hash", body["item"])
+        self.assertNotIn("password_salt", body["item"])
+        status, listed, _ = self.request("/api/users", token=self.token)
+        self.assertEqual(status, 200)
+        created = next(item for item in listed["items"] if item["login"] == "api.user")
+        self.assertEqual(created["permissions"], ["dashboard", "orders"])
+        self.assertTrue(created["isMechanic"])
+        status, updated, _ = self.request(f"/api/users/{created['id']}", "PUT", {"permissions": ["finance"], "password": "senha-nova-456"}, self.token)
+        self.assertEqual(status, 200, updated)
+        self.assertEqual(updated["item"]["permissions"], ["finance"])
+        self.assertNotIn("password_hash", updated["item"])
+        status, login, _ = self.request("/api/auth/login", "POST", {"login": "api.user", "password": "senha-nova-456"})
+        self.assertEqual(status, 200, login)
+
+    def test_dedicated_user_api_rejects_non_admin(self):
+        status, login, _ = self.request("/api/auth/login", "POST", {"login": "joao.mendes", "password": "oficina123"})
+        self.assertEqual(status, 200)
+        status, body, _ = self.request("/api/users", "POST", {"name": "Não permitido", "login": "blocked", "password": "senha-123456", "permissions": []}, login["token"])
+        self.assertEqual(status, 403)
+        self.assertEqual(body["error"], "forbidden")
+
     def test_inventory_session_requires_authentication(self):
         status, body, _ = self.request("/api/inventory/physical-count/inv-not-real")
         self.assertEqual(status, 401)
