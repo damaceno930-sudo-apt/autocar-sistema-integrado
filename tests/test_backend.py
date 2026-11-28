@@ -215,6 +215,24 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertEqual(body["error"], "forbidden")
 
+    def test_password_change_and_admin_reset_are_audited_and_safe(self):
+        status, created, _ = self.request("/api/users", "POST", {"name": "Senha", "login": "senha.user", "password": "senha-inicial-123"}, self.token)
+        self.assertEqual(status, 201, created)
+        user_id = created["item"]["id"]
+        status, login, _ = self.request("/api/auth/login", "POST", {"login": "senha.user", "password": "senha-inicial-123"})
+        self.assertEqual(status, 200, login)
+        status, changed, _ = self.request("/api/auth/change-password", "POST", {"currentPassword": "senha-inicial-123", "newPassword": "senha-nova-123"}, login["token"])
+        self.assertEqual(status, 200, changed)
+        self.assertFalse(changed["user"]["mustChangePassword"])
+        status, reset, _ = self.request(f"/api/users/{user_id}/password-reset", "POST", {"newPassword": "senha-reset-123"}, self.token)
+        self.assertEqual(status, 200, reset)
+        self.assertTrue(reset["item"]["mustChangePassword"])
+        status, _, _ = self.request("/api/auth/change-password", "POST", {"currentPassword": "senha-reset-123", "newPassword": "senha-final-123"}, login["token"])
+        self.assertEqual(status, 401)
+        status, fresh, _ = self.request("/api/auth/login", "POST", {"login": "senha.user", "password": "senha-reset-123"})
+        self.assertEqual(status, 200, fresh)
+        self.assertTrue(fresh["user"]["mustChangePassword"])
+
     def test_inventory_session_requires_authentication(self):
         status, body, _ = self.request("/api/inventory/physical-count/inv-not-real")
         self.assertEqual(status, 401)

@@ -122,6 +122,7 @@ class Database:
                     password_salt TEXT NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL,
                     admin INTEGER NOT NULL DEFAULT 0, is_mechanic INTEGER NOT NULL DEFAULT 0,
                     permissions_json TEXT NOT NULL DEFAULT '[]', active INTEGER NOT NULL DEFAULT 1,
+                    password_change_required INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -307,6 +308,12 @@ class Database:
                 except sqlite3.OperationalError:
                     pass
                 self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(17, ?)", (now_iso(),))
+            if not self.conn.execute("SELECT 1 FROM migrations WHERE version=18").fetchone():
+                try:
+                    self.conn.execute("ALTER TABLE users ADD COLUMN password_change_required INTEGER NOT NULL DEFAULT 0")
+                except sqlite3.OperationalError:
+                    pass
+                self.conn.execute("INSERT INTO migrations(version, applied_at) VALUES(18, ?)", (now_iso(),))
 
     def seed(self):
         stamp = now_iso()
@@ -332,7 +339,7 @@ class Database:
         self.sync_relational(initial_state, stamp)
 
     def user(self, row) -> dict:
-        return {"id": row["id"], "name": row["name"], "login": row["login"], "role": row["role"], "admin": bool(row["admin"]), "isMechanic": bool(row["is_mechanic"]), "active": bool(row["active"]), "permissions": json.loads(row["permissions_json"] or "[]")}
+        return {"id": row["id"], "name": row["name"], "login": row["login"], "role": row["role"], "admin": bool(row["admin"]), "isMechanic": bool(row["is_mechanic"]), "active": bool(row["active"]), "mustChangePassword": bool(row["password_change_required"]), "permissions": json.loads(row["permissions_json"] or "[]")}
 
     def authenticate(self, login: str, password: str):
         row = self.conn.execute("SELECT * FROM users WHERE lower(login)=lower(?)", (login.strip(),)).fetchone()
@@ -413,6 +420,33 @@ class Database:
         with self.conn:
             self.conn.execute(f"UPDATE users SET name=?,login=?,role=?,admin=?,is_mechanic=?,permissions_json=?,updated_at=?{password_fields} WHERE id=?", values)
             self.audit(actor["id"], "update", "user", str(user_id))
+        return self.user(self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
+
+    def change_password(self, user_id: int, current_password: str, new_password: str) -> dict:
+        row = self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row or not row["active"] or not password_ok(current_password, row["password_salt"], row["password_hash"]):
+            raise PermissionError("A senha atual é inválida.")
+        password = self.validate_user_password(new_password)
+        salt, digest = password_hash(password)
+        with self.conn:
+            self.conn.execute("UPDATE users SET password_salt=?, password_hash=?, password_change_required=0, updated_at=? WHERE id=?", (salt, digest, now_iso(), user_id))
+            self.audit(user_id, "change_password", "user", str(user_id))
+        return self.user(self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
+
+    def reset_password(self, user_id: int, new_password: str, actor: dict) -> dict:
+        if not actor.get("admin"):
+            raise PermissionError("Apenas administradores podem redefinir senhas.")
+        row = self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row:
+            raise ValueError("Usuário não encontrado.")
+        password = self.validate_user_password(new_password)
+        salt, digest = password_hash(password)
+        with self.conn:
+            self.conn.execute("UPDATE users SET password_salt=?, password_hash=?, password_change_required=1, updated_at=? WHERE id=?", (salt, digest, now_iso(), user_id))
+            for token, entry in list(TOKENS.items()):
+                if entry[0] == int(user_id):
+                    TOKENS.pop(token, None)
+            self.audit(actor["id"], "reset_password", "user", str(user_id))
         return self.user(self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
 
     def deactivate_user(self, user_id: int, actor: dict) -> dict:
@@ -1271,6 +1305,16 @@ class Handler(BaseHTTPRequestHandler):
                 return
             user = self.require_user()
             if not user: return
+            if parsed.path == "/api/auth/change-password":
+                self.send_json(200, {"user": DB.change_password(user["id"], str(data.get("currentPassword") or ""), str(data.get("newPassword") or ""))})
+                return
+            if parsed.path.startswith("/api/users/") and parsed.path.endswith("/password-reset"):
+                if not user["admin"]:
+                    self.send_json(403, {"error": "forbidden", "message": "Apenas administradores podem redefinir senhas."})
+                    return
+                user_id = int(parsed.path.rstrip("/").split("/")[-2])
+                self.send_json(200, {"item": DB.reset_password(user_id, str(data.get("newPassword") or ""), user)})
+                return
             if parsed.path == "/api/users":
                 if not user["admin"]:
                     self.send_json(403, {"error": "forbidden", "message": "Apenas administradores podem criar usuários."})
