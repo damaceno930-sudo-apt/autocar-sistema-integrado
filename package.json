@@ -14,14 +14,14 @@
     "build:backend": "bash scripts/build-backend.sh",
     "package:linux": "bash scripts/package-linux.sh && npm run package:linux:appimage",
     "package:server:linux": "bash scripts/package-server-linux.sh",
-    "package:windows": "electron-builder --win nsis portable --x64 --publish never",
+    "package:windows": "electron-builder --win zip --x64 --publish never",
     "package:windows:release": "powershell -ExecutionPolicy Bypass -File scripts/package-windows-release.ps1 -Architecture x64",
     "package:windows:portable": "bash scripts/package-windows-portable.sh",
     "package:all": "npm run package:linux && npm run package:windows",
     "test": "python3 -m unittest discover -s tests -v",
     "check": "npm run check:backend && node --check app.js && node --check desktop/main.cjs && npm test",
     "build:backend:windows:x86": "powershell -ExecutionPolicy Bypass -File scripts/build-backend.ps1 -TargetArch x86",
-    "package:windows:x86": "electron-builder --win nsis portable --ia32 --publish never",
+    "package:windows:x86": "electron-builder --win zip --ia32 --publish never",
     "package:linux:appimage": "electron-builder --config electron-builder.linux.json --linux AppImage --x64 --publish never"
   },
   "devDependencies": {
@@ -53,8 +53,7 @@
     },
     "win": {
       "target": [
-        "nsis",
-        "portable"
+        "zip"
       ],
       "signExecutable": false,
       "requestedExecutionLevel": "asInvoker"
