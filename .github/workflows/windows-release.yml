@@ -1,4 +1,4 @@
-name: Windows release
+name: Build Windows packages
 
 on:
   workflow_dispatch:
@@ -8,37 +8,66 @@ on:
         required: true
         default: x64
         type: choice
-        options: [x64, x86]
+        options:
+          - x64
+          - x86
+
+permissions:
+  contents: read
 
 jobs:
   build-windows:
+    name: Windows ${{ inputs.architecture }}
     runs-on: windows-2022
+    timeout-minutes: 30
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Setup Node
+
+      - name: Configurar Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 20
           cache: npm
-      - name: Setup Python
+
+      - name: Configurar Python Windows ${{ inputs.architecture }}
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.8.10'
           architecture: ${{ inputs.architecture == 'x86' && 'x86' || 'x64' }}
-      - name: Install dependencies
+
+      - name: Instalar dependências
         shell: pwsh
         run: |
+          python --version
+          python -c "import struct; print('Python bits:', struct.calcsize('P') * 8)"
+          python -m pip install --upgrade pip
           python -m pip install pyinstaller
           npm ci
-      - name: Build Windows packages
+
+      - name: Compilar e empacotar Windows
         shell: pwsh
         env:
           AUTOCAR_BUILD_PYTHON: python
         run: .\scripts\package-windows-release.ps1 -Architecture '${{ inputs.architecture }}'
-      - name: Upload artifacts
+
+      - name: Validar artefatos
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path release -Recurse -File
+          if (-not $files) { throw 'A pasta release ficou vazia.' }
+          $zip = Get-ChildItem -Path release -Filter '*.zip' -File
+          if (-not $zip) { throw 'O ZIP Windows não foi gerado.' }
+          $backend = Get-ChildItem -Path release -Filter 'autocar-backend.exe' -File -Recurse
+          if (-not $backend) { throw 'O backend Windows não foi incluído no pacote do servidor.' }
+          $zip | Select-Object FullName, Length
+          $backend | Select-Object FullName, Length
+
+      - name: Publicar artefatos para download
         uses: actions/upload-artifact@v4
         with:
-          name: autocar-windows-${{ inputs.architecture }}
-          path: release/*
+          name: AutoCar-Windows-${{ inputs.architecture }}
+          path: release/**
           if-no-files-found: error
+          retention-days: 30
