@@ -58,6 +58,8 @@ jobs:
           file backend/bin/autocar-backend
           file backend/bin/autocar-backend | grep -E 'x86-64|Intel 80386'
           AUTOCAR_ENV=production \
+          AUTOCAR_ADMIN_LOGIN=build-test@autocar.local \
+          AUTOCAR_ADMIN_PASSWORD=BuildOnly-2026-Temporary! \
           AUTOCAR_HOST=127.0.0.1 \
           AUTOCAR_PORT=18765 \
           AUTOCAR_DATA_DIR="$RUNNER_TEMP/autocar-smoke-data" \
