@@ -5,7 +5,7 @@ O backend é um servidor HTTP local escrito somente com a biblioteca padrão do 
 ## Execução
 
 ```bash
-python3 backend/server.py
+python3 -m backend.server
 ```
 
 A API fica em `http://127.0.0.1:8765` e o banco padrão em `~/.autocar-sistema/autocar.db`. O Electron inicia e encerra o processo automaticamente. Para testes, a pasta pode ser alterada com `AUTOCAR_DATA_DIR` ou o arquivo com `AUTOCAR_DB`.

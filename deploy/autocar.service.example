@@ -13,7 +13,8 @@ Environment=AUTOCAR_HOST=127.0.0.1
 Environment=AUTOCAR_PORT=8765
 Environment=AUTOCAR_DATA_DIR=/var/lib/autocar
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/usr/bin/python3 /opt/autocar/backend/server.py
+Environment=PYTHONPATH=/opt/autocar
+ExecStart=/usr/bin/python3 -m backend.server
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
