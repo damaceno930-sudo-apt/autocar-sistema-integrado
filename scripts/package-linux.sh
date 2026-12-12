@@ -11,13 +11,13 @@ command -v dpkg-deb >/dev/null 2>&1 || { echo "Erro: dpkg-deb não encontrado pa
 # dpkg-deb, evitando fpm e o gerador de atualização do electron-builder.
 VERSION="$(node -p "require('./package.json').version")"
 PRODUCT_NAME="AutoCar Sistema Integrado"
-ARCH="$(dpkg --print-architecture)"
+ARCH="${1:-$(dpkg --print-architecture)}"
 case "$ARCH" in
   amd64) ELECTRON_ARCH="x64" ;;
   arm64) ELECTRON_ARCH="arm64" ;;
   i386) ELECTRON_ARCH="ia32" ;;
   armhf) ELECTRON_ARCH="armv7l" ;;
-  *) echo "Arquitetura Debian não suportada: $ARCH" >&2; exit 1 ;;
+  *) echo "Arquitetura Debian não suportada: $ARCH. Use amd64, arm64, i386 ou armhf." >&2; exit 1 ;;
 esac
 npx --no-install @electron/packager . "$PRODUCT_NAME" --platform=linux --arch="$ELECTRON_ARCH" --out=release --overwrite --asar.unpackDir=backend --electron-version=22.3.27 --app-version="$VERSION" --prune=true --ignore='^/(release|node_modules|scripts)(/|$)'
 
