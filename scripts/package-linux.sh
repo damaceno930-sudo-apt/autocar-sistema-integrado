@@ -11,7 +11,9 @@ command -v dpkg-deb >/dev/null 2>&1 || { echo "Erro: dpkg-deb não encontrado pa
 # dpkg-deb, evitando fpm e o gerador de atualização do electron-builder.
 VERSION="$(node -p "require('./package.json').version")"
 PRODUCT_NAME="AutoCar Sistema Integrado"
+HOST_ARCH="$(dpkg --print-architecture)"
 ARCH="${1:-$(dpkg --print-architecture)}"
+BACKEND_DEPENDS="libgtk-3-0, libnss3"
 case "$ARCH" in
   amd64) ELECTRON_ARCH="x64" ;;
   arm64) ELECTRON_ARCH="arm64" ;;
@@ -37,6 +39,14 @@ mkdir -p "$STAGE_DIR/usr/bin"
 mkdir -p "$STAGE_DIR/usr/share/applications"
 mkdir -p "$STAGE_DIR/usr/share/icons/hicolor/256x256/apps"
 cp -a "$APP_DIR"/. "$STAGE_DIR/opt/$PRODUCT_NAME/"
+
+# Em cross-build (por exemplo, amd64 gerado em host ARM64), o backend nativo
+# do host não pode ser distribuído. O Electron usa python3 como fallback.
+if [[ "$ARCH" != "$HOST_ARCH" ]]; then
+  rm -f "$STAGE_DIR/opt/$PRODUCT_NAME/resources/app.asar.unpacked/backend/bin/autocar-backend"
+  BACKEND_DEPENDS="$BACKEND_DEPENDS, python3"
+fi
+
 ln -s "../../opt/$PRODUCT_NAME/$PRODUCT_NAME" "$STAGE_DIR/usr/bin/autocar-sistema-integrado"
 
 cat > "$STAGE_DIR/DEBIAN/control" <<EOF
@@ -46,7 +56,7 @@ Section: office
 Priority: optional
 Architecture: $ARCH
 Maintainer: AutoCar
-Depends: libgtk-3-0, libnss3
+Depends: $BACKEND_DEPENDS
 Description: AutoCar Sistema Integrado
  Gestão offline para oficina mecânica, com clientes, veículos, OS, estoque,
  vendas, financeiro, relatórios e impressão.
