@@ -12,11 +12,12 @@ function startBackend() {
   const sourcePath = isDevelopment
     ? path.join(__dirname, '..', 'backend', 'server.py')
     : path.join(packagedRoot, 'server.py');
+  const pythonRoot = packagedRoot ? path.dirname(packagedRoot) : path.join(__dirname, '..');
   const command = binaryPath && fs.existsSync(binaryPath) ? binaryPath : (process.platform === 'win32' ? 'python' : 'python3');
   const args = command === binaryPath ? [] : [sourcePath];
   backendProcess = spawn(command, args, {
     cwd: packagedRoot || path.join(__dirname, '..'),
-    env: { ...process.env, AUTOCAR_PORT: '8765', AUTOCAR_DATA_DIR: path.join(app.getPath('userData'), 'data') },
+    env: { ...process.env, PYTHONPATH: [pythonRoot, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter), AUTOCAR_PORT: '8765', AUTOCAR_DATA_DIR: path.join(app.getPath('userData'), 'data') },
     stdio: isDevelopment ? 'inherit' : 'ignore',
     windowsHide: true
   });

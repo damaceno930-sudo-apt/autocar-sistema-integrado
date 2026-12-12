@@ -35,7 +35,7 @@ $DistDir = Join-Path $Root "dist\backend\$TargetArch"
 $WorkDir = Join-Path $Root "build\backend\$TargetArch"
 Remove-Item -Recurse -Force $WorkDir, $DistDir -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $DistDir, $WorkDir | Out-Null
-$PyInstallerArgs = @('--noconfirm', '--clean', '--onefile', '--name', 'autocar-backend', '--distpath', $DistDir, '--workpath', $WorkDir, 'backend\server.py')
+$PyInstallerArgs = @('--noconfirm', '--clean', '--onefile', '--name', 'autocar-backend', '--paths', $Root, '--hidden-import', 'backend.work_order_service', '--hidden-import', 'backend.quote_service', '--hidden-import', 'backend.work_order_inspection_service', '--hidden-import', 'backend.operations_service', '--distpath', $DistDir, '--workpath', $WorkDir, 'backend\server.py')
 & $PyInstaller @PythonPrefix @PyInstallerArgs
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller falhou para a arquitetura $TargetArch." }
 

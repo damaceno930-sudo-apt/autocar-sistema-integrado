@@ -9,7 +9,7 @@
   "license": "UNLICENSED",
   "scripts": {
     "start:desktop": "electron .",
-    "start:backend": "python3 backend/server.py",
+    "start:backend": "python3 -m backend.server",
     "check:backend": "python3 -m py_compile backend/server.py",
     "build:backend": "bash scripts/build-backend.sh",
     "package:linux": "bash scripts/package-linux.sh && npm run package:linux:appimage",
