@@ -1,0 +1,105 @@
+name: Build Ubuntu amd64 package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ubuntu-amd64:
+    name: Ubuntu amd64 clean build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout limpo
+        uses: actions/checkout@v4
+
+      - name: Confirmar runner amd64
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "x86_64"
+          test "$(dpkg --print-architecture)" = "amd64"
+          uname -a
+          dpkg --print-architecture
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar dependências do sistema
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev file curl
+
+      - name: Instalar dependências do projeto
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller
+          npm ci --ignore-scripts
+
+      - name: Executar auditoria e testes
+        run: npm run check
+
+      - name: Compilar backend nativo amd64
+        run: npm run build:backend
+
+      - name: Testar backend compilado
+        shell: bash
+        run: |
+          set -euo pipefail
+          file backend/bin/autocar-backend
+          file backend/bin/autocar-backend | grep -E 'x86-64|Intel 80386'
+          AUTOCAR_ENV=production \
+          AUTOCAR_HOST=127.0.0.1 \
+          AUTOCAR_PORT=18765 \
+          AUTOCAR_DATA_DIR="$RUNNER_TEMP/autocar-smoke-data" \
+          ./backend/bin/autocar-backend > "$RUNNER_TEMP/autocar-backend.log" 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do
+            if curl --fail --silent http://127.0.0.1:18765/api/health; then
+              echo
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/autocar-backend.log"
+          exit 1
+
+      - name: Montar pacote Debian amd64
+        run: bash scripts/package-linux.sh amd64
+
+      - name: Validar pacote Debian final
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG=release/autocar-sistema-integrado-0.1.1-amd64.deb
+          test -s "$PKG"
+          test "$(dpkg-deb -f "$PKG" Architecture)" = "amd64"
+          dpkg-deb -f "$PKG" Package Version Architecture Depends
+          rm -rf "$RUNNER_TEMP/autocar-deb-root"
+          dpkg-deb -x "$PKG" "$RUNNER_TEMP/autocar-deb-root"
+          file "$RUNNER_TEMP/autocar-deb-root/opt/AutoCar Sistema Integrado/AutoCar Sistema Integrado" | grep 'x86-64'
+          file "$RUNNER_TEMP/autocar-deb-root/opt/AutoCar Sistema Integrado/resources/app.asar.unpacked/backend/bin/autocar-backend" | grep 'x86-64'
+          test -L "$RUNNER_TEMP/autocar-deb-root/usr/bin/autocar-sistema-integrado"
+          test -f "$RUNNER_TEMP/autocar-deb-root/usr/share/applications/autocar-sistema-integrado.desktop"
+          dpkg-deb -c "$PKG" | grep -F './usr/bin/autocar-sistema-integrado'
+          sha256sum "$PKG" | tee release/autocar-sistema-integrado-0.1.1-amd64.deb.sha256
+
+      - name: Publicar pacote amd64
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoCar-Ubuntu-amd64-clean
+          path: |
+            release/autocar-sistema-integrado-0.1.1-amd64.deb
+            release/autocar-sistema-integrado-0.1.1-amd64.deb.sha256
+          if-no-files-found: error
+          retention-days: 30
