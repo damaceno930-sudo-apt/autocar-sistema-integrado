@@ -397,6 +397,29 @@ class BackendApiTests(unittest.TestCase):
             "consumed",
         )
 
+    def test_work_order_api_insufficient_stock_does_not_create_partial_order(self):
+        payload = {
+            "client_id": 1,
+            "vehicle_id": 101,
+            "mechanic_id": 2,
+            "status": "waiting_approval",
+            "items": [{"item_type": "product", "stock_item_code": "FO-153", "description": "Filtro", "quantity": 99, "unit": "pc", "unit_price": 28.5}],
+        }
+        before_stock = backend.DB.conn.execute("SELECT stock FROM stock_items WHERE code='FO-153'").fetchone()[0]
+        status, created, _ = self.request("/api/work-orders", "POST", payload, self.token)
+        self.assertEqual(status, 201, created)
+        order_id = created["item"]["id"]
+        for next_status in ("approved", "received", "diagnosis"):
+            status, response, _ = self.request(f"/api/work-orders/{order_id}/transition", "POST", {"to_status": next_status}, self.token)
+            self.assertEqual(status, 200, response)
+        status, response, _ = self.request(f"/api/work-orders/{order_id}/transition", "POST", {"to_status": "in_progress"}, self.token)
+        self.assertEqual(status, 400, response)
+        self.assertIn("estoque", response["message"].lower())
+        status, retrieved, _ = self.request(f"/api/work-orders/{order_id}", token=self.token)
+        self.assertEqual(status, 200, retrieved)
+        self.assertEqual(retrieved["item"]["status"], "diagnosis")
+        self.assertEqual(backend.DB.conn.execute("SELECT stock FROM stock_items WHERE code='FO-153'").fetchone()[0], before_stock)
+
     def test_quote_api_approves_and_converts_to_work_order(self):
         payload = {
             "client_id": 1,

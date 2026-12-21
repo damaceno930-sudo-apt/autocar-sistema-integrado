@@ -84,9 +84,8 @@
         <div class="modal-header"><div><span class="eyebrow">Operação</span><h2 id="modal-title">Nova ordem de serviço</h2></div><button class="modal-close" data-close-modal aria-label="Fechar">×</button></div>
         <form id="new-order-form">
           <div class="form-grid">
-            <label class="field field-span-2"><span>Cliente</span><input name="customer" required placeholder="Nome completo" /></label>
-            <label class="field"><span>Placa</span><input name="plate" required placeholder="ABC-1D23" maxlength="8" /></label>
-            <label class="field"><span>Veículo</span><input name="vehicle" required placeholder="Modelo e ano" /></label>
+            <label class="field field-span-2"><span>Cliente</span><select name="clientId" id="order-client" required></select></label>
+            <label class="field"><span>Veículo</span><select name="vehicleId" id="order-vehicle" required></select></label>
             <label class="field"><span>Serviço principal</span><select name="service"><option>Revisão preventiva</option><option>Troca de óleo</option><option>Freios e suspensão</option><option>Diagnóstico eletrônico</option></select></label>
             <label class="field"><span>Mecânico responsável</span><select name="mechanicId" id="order-mechanic"></select></label>
             <label class="field"><span>Previsão de entrega</span><input type="date" name="delivery" required /></label>
