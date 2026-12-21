@@ -388,6 +388,76 @@ class Database:
     def all_users(self):
         return [self.user(row) for row in self.conn.execute("SELECT * FROM users ORDER BY id")]
 
+    def client(self, client_id: int) -> dict:
+        row = self.conn.execute("SELECT * FROM clients WHERE id=?", (client_id,)).fetchone()
+        if not row:
+            raise ValueError("Cliente não encontrado.")
+        item = self.row_dict(row)
+        item["vehicles"] = [self.row_dict(vehicle) for vehicle in self.conn.execute("SELECT * FROM vehicles WHERE client_id=? ORDER BY id", (client_id,)).fetchall()]
+        return item
+
+    def all_clients(self):
+        return [self.client(row["id"]) for row in self.conn.execute("SELECT id FROM clients ORDER BY name, id").fetchall()]
+
+    @staticmethod
+    def validate_client(data: dict):
+        name = str(data.get("name") or "").strip()
+        if not name:
+            raise ValueError("Nome do cliente é obrigatório.")
+        return name
+
+    @staticmethod
+    def validate_vehicle(data: dict):
+        plate = str(data.get("plate") or "").strip().upper()
+        if not plate:
+            raise ValueError("Placa do veículo é obrigatória.")
+        return plate
+
+    def create_client(self, data: dict, actor: dict) -> dict:
+        name = self.validate_client(data)
+        vehicle = data.get("vehicle") or {}
+        plate = self.validate_vehicle(vehicle)
+        if self.conn.execute("SELECT 1 FROM vehicles WHERE upper(plate)=upper(?)", (plate,)).fetchone():
+            raise ValueError("Esta placa já está vinculada a outro cadastro.")
+        stamp = now_iso()
+        with self.conn:
+            cursor = self.conn.execute("INSERT INTO clients(type,name,cpf,email,phone,birth,address,visits,last_visit) VALUES(?,?,?,?,?,?,?,?,?)", (data.get("type") or "PF", name, data.get("cpf"), data.get("email"), data.get("phone"), data.get("birth"), data.get("address"), 0, "Novo cadastro"))
+            client_id = cursor.lastrowid
+            vehicle_id = self.conn.execute("SELECT COALESCE(MAX(id),100)+1 FROM vehicles").fetchone()[0]
+            self.conn.execute("INSERT INTO vehicles(id,client_id,plate,brand,model,year,color,vin,mileage) VALUES(?,?,?,?,?,?,?,?,?)", (vehicle_id, client_id, plate, vehicle.get("brand"), vehicle.get("model"), vehicle.get("year"), vehicle.get("color"), vehicle.get("vin"), float(vehicle.get("mileage") or 0)))
+            self.audit(actor["id"], "create", "client", str(client_id))
+        return self.client(client_id)
+
+    def update_client(self, client_id: int, data: dict, actor: dict) -> dict:
+        self.client(client_id)
+        name = self.validate_client(data)
+        with self.conn:
+            self.conn.execute("UPDATE clients SET type=?,name=?,cpf=?,email=?,phone=?,birth=?,address=? WHERE id=?", (data.get("type") or "PF", name, data.get("cpf"), data.get("email"), data.get("phone"), data.get("birth"), data.get("address"), client_id))
+            self.audit(actor["id"], "update", "client", str(client_id))
+        return self.client(client_id)
+
+    def add_vehicle(self, client_id: int, data: dict, actor: dict) -> dict:
+        self.client(client_id)
+        plate = self.validate_vehicle(data)
+        if self.conn.execute("SELECT 1 FROM vehicles WHERE upper(plate)=upper(?)", (plate,)).fetchone():
+            raise ValueError("Esta placa já está vinculada a outro cadastro.")
+        with self.conn:
+            vehicle_id = self.conn.execute("SELECT COALESCE(MAX(id),100)+1 FROM vehicles").fetchone()[0]
+            self.conn.execute("INSERT INTO vehicles(id,client_id,plate,brand,model,year,color,vin,mileage) VALUES(?,?,?,?,?,?,?,?,?)", (vehicle_id, client_id, plate, data.get("brand"), data.get("model"), data.get("year"), data.get("color"), data.get("vin"), float(data.get("mileage") or 0)))
+            self.audit(actor["id"], "create", "vehicle", str(vehicle_id))
+        return self.client(client_id)
+
+    def delete_client(self, client_id: int, actor: dict) -> dict:
+        self.client(client_id)
+        references = self.conn.execute("SELECT (SELECT COUNT(*) FROM work_orders WHERE client_id=?) + (SELECT COUNT(*) FROM service_orders WHERE client_id=?) + (SELECT COUNT(*) FROM sales WHERE client_id=?)", (client_id, client_id, client_id)).fetchone()[0]
+        if references:
+            raise ValueError("O cliente possui histórico operacional e deve ser arquivado, não apagado.")
+        with self.conn:
+            self.conn.execute("DELETE FROM vehicles WHERE client_id=?", (client_id,))
+            self.conn.execute("DELETE FROM clients WHERE id=?", (client_id,))
+            self.audit(actor["id"], "delete", "client", str(client_id))
+        return {"id": client_id, "deleted": True}
+
     @staticmethod
     def token_hash(token: str) -> str:
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -1012,6 +1082,39 @@ class Database:
             self.audit(actor["id"], "create", "stock_purchase", purchase_id)
         return {"purchase": self.row_dict(self.conn.execute("SELECT * FROM stock_purchases WHERE id=?", (purchase_id,)).fetchone()), "payable": self.row_dict(self.conn.execute("SELECT * FROM accounts_payable WHERE id=?", (payable_id,)).fetchone())}
 
+    def update_stock_item(self, code, data, actor):
+        code = str(code or "").strip().upper()
+        row = self.conn.execute("SELECT * FROM stock_items WHERE code=?", (code,)).fetchone()
+        if not row: raise ValueError("item de estoque não encontrado")
+        name = str(data.get("name") or "").strip()
+        if not name: raise ValueError("nome do item é obrigatório")
+        minimum = float(data.get("min", row["min_stock"]) or 0); maximum = float(data.get("max", row["max_stock"]) or 0)
+        price = float(data.get("price", row["price"]) or 0); cost = float(data.get("cost", row["cost"]) or 0)
+        if min(minimum, maximum, price, cost) < 0 or maximum < minimum: raise ValueError("valores de estoque ou preço inválidos")
+        with self.conn:
+            self.conn.execute("UPDATE stock_items SET name=?,category=?,brand=?,min_stock=?,max_stock=?,unit=?,price=?,cost=?,location=?,supplier=?,photo=? WHERE code=?", (name, data.get("category"), data.get("brand"), minimum, maximum, data.get("unit"), price, cost, data.get("location"), data.get("supplier"), data.get("photo"), code))
+            self.audit(actor["id"], "update", "stock_item", code)
+        return self.row_dict(self.conn.execute("SELECT * FROM stock_items WHERE code=?", (code,)).fetchone())
+
+    def create_supplier(self, data, actor):
+        name = str(data.get("name") or "").strip()
+        if not name: raise ValueError("nome do fornecedor é obrigatório")
+        with self.conn:
+            supplier_id = self.conn.execute("SELECT COALESCE(MAX(id),0)+1 FROM suppliers").fetchone()[0]
+            self.conn.execute("INSERT INTO suppliers(id,name,document,phone,category) VALUES(?,?,?,?,?)", (supplier_id, name, data.get("document"), data.get("phone"), data.get("category") or "Geral"))
+            self.audit(actor["id"], "create", "supplier", str(supplier_id))
+        return self.row_dict(self.conn.execute("SELECT * FROM suppliers WHERE id=?", (supplier_id,)).fetchone())
+
+    def update_supplier(self, supplier_id, data, actor):
+        row = self.conn.execute("SELECT * FROM suppliers WHERE id=?", (supplier_id,)).fetchone()
+        if not row: raise ValueError("fornecedor não encontrado")
+        name = str(data.get("name") or "").strip()
+        if not name: raise ValueError("nome do fornecedor é obrigatório")
+        with self.conn:
+            self.conn.execute("UPDATE suppliers SET name=?,document=?,phone=?,category=? WHERE id=?", (name, data.get("document"), data.get("phone"), data.get("category") or "Geral", supplier_id))
+            self.audit(actor["id"], "update", "supplier", str(supplier_id))
+        return self.row_dict(self.conn.execute("SELECT * FROM suppliers WHERE id=?", (supplier_id,)).fetchone())
+
     def finance_record_sale(self, data, actor):
         total = round(float(data.get("total", 0) or 0), 2)
         received = round(float(data.get("received", 0) or 0), 2)
@@ -1164,15 +1267,10 @@ class Database:
 
     def sync_relational(self, snapshot: dict, stamp: str | None = None):
         stamp = stamp or now_iso()
-        preserves_work_orders = bool(self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_orders'").fetchone())
-        cleanup = """
-            DELETE FROM vehicles WHERE id NOT IN (SELECT vehicle_id FROM work_orders);
-            DELETE FROM clients WHERE id NOT IN (SELECT client_id FROM work_orders);
-        """ if preserves_work_orders else """
-            DELETE FROM vehicles;
-            DELETE FROM clients;
-        """
-        self.conn.executescript(cleanup + """
+        # Clientes e veículos possuem CRUD transacional próprio. Não os removemos
+        # quando um snapshot parcial é salvo, pois isso apagaria cadastros criados
+        # pela API que ainda não estivessem no estado em memória do frontend.
+        self.conn.executescript("""
             DELETE FROM stock_items;
             DELETE FROM service_catalog;
             DELETE FROM service_orders;
@@ -1528,6 +1626,19 @@ class Handler(BaseHTTPRequestHandler):
             elif user:
                 self.send_json(403, {"error": "forbidden", "message": "Apenas administradores podem gerenciar usuários."})
             return
+        if parsed.path == "/api/clients":
+            user = self.require_user()
+            if user: self.send_json(200, {"items": DB.all_clients()})
+            return
+        if parsed.path.startswith("/api/clients/"):
+            user = self.require_user()
+            if user:
+                try:
+                    client_id = int(parsed.path.rstrip("/").split("/")[-1])
+                    self.send_json(200, {"item": DB.client(client_id)})
+                except Exception as exc:
+                    self.send_json(404, {"error": "not_found", "message": str(exc)})
+            return
         if parsed.path == "/api/state":
             user = self.require_user()
             if user: self.send_json(200, {"user": user, "state": DB.snapshot(user)})
@@ -1821,6 +1932,16 @@ class Handler(BaseHTTPRequestHandler):
                     item = WorkOrderService(DB.conn).create(**data, actor_id=user["id"])
                     self.send_json(201, {"item": item})
                 return
+            if parsed.path == "/api/clients":
+                user = self.require_user()
+                if user: self.send_json(201, {"item": DB.create_client(data, user)})
+                return
+            if parsed.path.startswith("/api/clients/") and parsed.path.endswith("/vehicles"):
+                user = self.require_user()
+                if user:
+                    client_id = int(parsed.path.rstrip("/").split("/")[-2])
+                    self.send_json(201, {"item": DB.add_vehicle(client_id, data, user)})
+                return
             if parsed.path.startswith("/api/work-orders/") and parsed.path.endswith("/transition"):
                 user = self.require_orders()
                 if user:
@@ -1888,6 +2009,10 @@ class Handler(BaseHTTPRequestHandler):
                 user = self.require_inventory()
                 if user: self.send_json(201, DB.stock_purchase(data, user))
                 return
+            if parsed.path == "/api/suppliers":
+                user = self.require_inventory()
+                if user: self.send_json(201, {"item": DB.create_supplier(data, user)})
+                return
             if parsed.path == "/api/inventory/adjust":
                 user = self.require_inventory()
                 if user: self.send_json(200, {"item": DB.stock_adjust(data, user), "movements": DB.stock_movements()})
@@ -1952,6 +2077,26 @@ class Handler(BaseHTTPRequestHandler):
     @serialized_request
     def do_PUT(self):
         parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/inventory/items/"):
+            user = self.require_inventory()
+            if not user: return
+            try:
+                code = parsed.path.rstrip("/").split("/")[-1]
+                data = json.loads(body_bytes(self).decode("utf-8"))
+                self.send_json(200, {"item": DB.update_stock_item(code, data, user)})
+            except Exception as exc:
+                self.send_json(400, {"error": "bad_request", "message": str(exc)})
+            return
+        if parsed.path.startswith("/api/suppliers/"):
+            user = self.require_inventory()
+            if not user: return
+            try:
+                supplier_id = int(parsed.path.rstrip("/").split("/")[-1])
+                data = json.loads(body_bytes(self).decode("utf-8"))
+                self.send_json(200, {"item": DB.update_supplier(supplier_id, data, user)})
+            except Exception as exc:
+                self.send_json(400, {"error": "bad_request", "message": str(exc)})
+            return
         if parsed.path.startswith("/api/users/"):
             user = self.require_user()
             if not user: return
@@ -1962,6 +2107,16 @@ class Handler(BaseHTTPRequestHandler):
                 data = json.loads(body_bytes(self).decode("utf-8"))
                 user_id = int(parsed.path.rstrip("/").split("/")[-1])
                 self.send_json(200, {"item": DB.update_user(user_id, data, user)})
+            except Exception as exc:
+                self.send_json(400, {"error": "bad_request", "message": str(exc)})
+            return
+        if parsed.path.startswith("/api/clients/"):
+            user = self.require_user()
+            if not user: return
+            try:
+                client_id = int(parsed.path.rstrip("/").split("/")[-1])
+                data = json.loads(body_bytes(self).decode("utf-8"))
+                self.send_json(200, {"item": DB.update_client(client_id, data, user)})
             except Exception as exc:
                 self.send_json(400, {"error": "bad_request", "message": str(exc)})
             return
@@ -1993,6 +2148,15 @@ class Handler(BaseHTTPRequestHandler):
     @serialized_request
     def do_DELETE(self):
         parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/clients/"):
+            user = self.require_user()
+            if not user: return
+            try:
+                client_id = int(parsed.path.rstrip("/").split("/")[-1])
+                self.send_json(200, {"item": DB.delete_client(client_id, user)})
+            except Exception as exc:
+                self.send_json(400, {"error": "bad_request", "message": str(exc)})
+            return
         if parsed.path.startswith("/api/auth/sessions/"):
             user = self.require_user()
             if not user: return

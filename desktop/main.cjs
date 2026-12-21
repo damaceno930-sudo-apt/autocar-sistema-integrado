@@ -3,26 +3,49 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const isDevelopment = !app.isPackaged;
+const projectRoot = path.join(__dirname, '..');
 let backendProcess = null;
+let backendLogStream = null;
 
 function startBackend() {
-  const packagedRoot = process.resourcesPath ? path.join(process.resourcesPath, 'app.asar.unpacked', 'backend') : null;
+  const packagedRoot = app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked', 'backend') : null;
   const executableName = process.platform === 'win32' ? 'autocar-backend.exe' : 'autocar-backend';
   const binaryPath = packagedRoot && path.join(packagedRoot, 'bin', executableName);
   const sourcePath = isDevelopment
-    ? path.join(__dirname, '..', 'backend', 'server.py')
+    ? path.join(projectRoot, 'backend', 'server.py')
     : path.join(packagedRoot, 'server.py');
-  const pythonRoot = packagedRoot ? path.dirname(packagedRoot) : path.join(__dirname, '..');
-  const command = binaryPath && fs.existsSync(binaryPath) ? binaryPath : (process.platform === 'win32' ? 'python' : 'python3');
+  const pythonRoot = packagedRoot ? path.dirname(packagedRoot) : projectRoot;
+  const configuredPython = process.env.AUTOCAR_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+  const command = binaryPath && fs.existsSync(binaryPath) ? binaryPath : configuredPython;
   const args = command === binaryPath ? [] : [sourcePath];
+  const workingDirectory = packagedRoot || projectRoot;
+  if (!fs.existsSync(workingDirectory)) {
+    throw new Error(`Diretório de execução do backend não existe: ${workingDirectory}`);
+  }
+  if (!fs.existsSync(sourcePath) && command !== binaryPath) {
+    throw new Error(`Arquivo do backend não encontrado: ${sourcePath}`);
+  }
+  const logPath = path.join(app.getPath('userData'), 'logs', 'backend.log');
+  fs.mkdirSync(path.dirname(logPath), { recursive: true });
+  backendLogStream = fs.createWriteStream(logPath, { flags: 'a' });
+  backendLogStream.write(`\n[${new Date().toISOString()}] Iniciando backend: ${command} ${args.join(' ')}\n`);
   backendProcess = spawn(command, args, {
-    cwd: packagedRoot || path.join(__dirname, '..'),
+    cwd: workingDirectory,
     env: { ...process.env, PYTHONPATH: [pythonRoot, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter), AUTOCAR_PORT: '8765', AUTOCAR_DATA_DIR: path.join(app.getPath('userData'), 'data') },
-    stdio: isDevelopment ? 'inherit' : 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true
   });
+  backendProcess.stdout.pipe(backendLogStream, { end: false });
+  backendProcess.stderr.pipe(backendLogStream, { end: false });
   backendProcess.on('error', (error) => {
-    console.error('Não foi possível iniciar o backend Python:', error.message);
+    const message = `Não foi possível iniciar o backend: ${error.message}`;
+    console.error(message);
+    backendLogStream?.write(`[${new Date().toISOString()}] ${message}\n`);
+  });
+  backendProcess.on('exit', (code, signal) => {
+    const message = `Backend encerrado (código=${code ?? 'n/a'}, sinal=${signal ?? 'n/a'}).`;
+    console.warn(message);
+    backendLogStream?.write(`[${new Date().toISOString()}] ${message}\n`);
   });
 }
 
@@ -54,7 +77,11 @@ function createWindow() {
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
-  startBackend();
+  try {
+    startBackend();
+  } catch (error) {
+    console.error('Falha na preparação do backend:', error.message);
+  }
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -66,6 +93,7 @@ app.on('window-all-closed', () => {
 });
 app.on('before-quit', () => {
   if (backendProcess && !backendProcess.killed) backendProcess.kill();
+  if (backendLogStream) backendLogStream.end();
 });
 
 app.on('web-contents-created', (_event, contents) => {

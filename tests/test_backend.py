@@ -98,9 +98,22 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(backend.DB.conn.execute("SELECT stock FROM stock_items WHERE code='FO-153'").fetchone()[0], 18)
 
         status, retrieved, _ = self.request(f"/api/inventory/physical-count/{session['sessionId']}", token=self.token)
-        self.assertEqual(status, 200, data)
+        self.assertEqual(status, 200, retrieved)
         self.assertEqual(retrieved["session"]["sessionId"], session["sessionId"])
         self.assertEqual(retrieved["session"]["items"], session["items"])
+
+    def test_product_and_supplier_edit_are_persisted(self):
+        status, body, _ = self.request("/api/inventory/items/FO-153", "PUT", {"name": "Filtro Tecfil Premium", "category": "Filtros", "brand": "Tecfil", "price": 34.9, "cost": 18.2, "min": 4, "max": 30, "unit": "pc", "location": "Prateleira A", "supplier": "Fornecedor Atualizado"}, self.token)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["item"]["name"], "Filtro Tecfil Premium")
+        self.assertEqual(tuple(backend.DB.conn.execute("SELECT name,stock,min_stock,max_stock FROM stock_items WHERE code='FO-153'").fetchone()), ("Filtro Tecfil Premium", 18.0, 4.0, 30.0))
+
+        status, created, _ = self.request("/api/suppliers", "POST", {"name": "Distribuidora Norte", "document": "12.345.678/0001-90", "phone": "(11) 99999-0000", "category": "Peças"}, self.token)
+        self.assertEqual(status, 201, created)
+        supplier_id = created["item"]["id"]
+        status, updated, _ = self.request(f"/api/suppliers/{supplier_id}", "PUT", {"name": "Distribuidora Norte Atualizada", "document": "12.345.678/0001-90", "phone": "(11) 98888-0000", "category": "Lubrificantes"}, self.token)
+        self.assertEqual(status, 200, updated)
+        self.assertEqual(tuple(backend.DB.conn.execute("SELECT name,phone,category FROM suppliers WHERE id=?", (supplier_id,)).fetchone()), ("Distribuidora Norte Atualizada", "(11) 98888-0000", "Lubrificantes"))
 
     def test_invalid_inventory_count_rolls_back_prior_updates(self):
         before = backend.DB.conn.execute("SELECT stock FROM stock_items WHERE code='LUB-5W30-1L'").fetchone()[0]
