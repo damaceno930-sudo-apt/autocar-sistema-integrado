@@ -59,9 +59,14 @@ jobs:
           if (-not $files) { throw 'A pasta release ficou vazia.' }
           $zip = Get-ChildItem -Path release -Filter '*.zip' -File
           if (-not $zip) { throw 'O ZIP Windows não foi gerado.' }
+          $installer = Get-ChildItem -Path release -Filter '*setup.exe' -File
+          if (-not $installer) { throw 'O instalador NSIS Windows não foi gerado.' }
           $backend = Get-ChildItem -Path release -Filter 'autocar-backend.exe' -File -Recurse
           if (-not $backend) { throw 'O backend Windows não foi incluído no pacote do servidor.' }
+          $zipEntries = & tar -tf $zip[0].FullName
+          if (-not ($zipEntries -match 'backend[/\\]bin[/\\]autocar-backend.exe')) { throw 'O ZIP Windows não contém o backend nativo no diretório esperado.' }
           $zip | Select-Object FullName, Length
+          $installer | Select-Object FullName, Length
           $backend | Select-Object FullName, Length
 
       - name: Publicar artefatos para download
