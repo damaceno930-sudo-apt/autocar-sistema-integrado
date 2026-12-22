@@ -45,9 +45,9 @@ A aceitação física em Windows e a impressão nativa no diálogo do Electron n
 ### A-02 — impressão nativa Electron pendente
 
 - **Severidade:** média, validação de interface.
-- **Evidência:** o código de `printOrder()` foi revisado e a suíte valida os dados da OS, mas `window.print()` e o salvamento PDF dependem do runtime gráfico do Electron e de uma sessão de impressão.
+- **Evidência:** o smoke test com `xvfb-run` abriu o Electron, iniciou o backend e `/api/health` respondeu `ok: true`, `schema: 18` e `databaseSchema: 21`. O código de `printOrder()` foi revisado e a suíte valida os dados da OS, mas `window.print()` e o salvamento PDF dependem de uma sessão de impressão real.
 - **Correção proposta:** executar smoke test no Electron Linux e Windows, salvar uma OS real como PDF e conferir visualmente dados de cliente, veículo, itens, totais, inspeção, diagnóstico e assinaturas.
-- **Status:** pendente de execução gráfica/instalação.
+- **Status:** smoke test Linux aprovado; salvamento PDF e validação Windows ainda pendentes.
 
 ### A-03 — auditoria de dependências npm já conhecida
 
@@ -69,4 +69,4 @@ A aceitação física em Windows e a impressão nativa no diálogo do Electron n
 
 ## Critério de encerramento
 
-Os itens automatizáveis foram aprovados. Os itens A-01 e A-02 devem ser executados em máquinas alvo antes de publicar um instalador como validado para Windows. A-03 requer atualização de runtime em uma fase própria e não deve ser resolvido por alteração de dependência sem testes.
+Os itens automatizáveis foram aprovados. O smoke test Electron/Linux foi concluído; A-01 e a validação de PDF/Windows de A-02 devem ser executados em máquinas alvo antes de publicar um instalador como validado para Windows. A-03 requer atualização de runtime em uma fase própria e não deve ser resolvido por alteração de dependência sem testes.
