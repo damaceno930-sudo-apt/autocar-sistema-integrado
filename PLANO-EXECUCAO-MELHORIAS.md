@@ -45,7 +45,7 @@ Evoluir o Auto Car para uma operação completa de oficina mecânica, executando
 - [x] Exibir itens, totais, histórico, cliente e veículo.
 - [x] Implementar ações de transição conforme permissão.
 - [x] Mostrar bloqueio quando faltar estoque.
-- [ ] Atualizar impressão A4 com itens reais e autorização.
+- [x] Atualizar impressão A4 com itens reais, autorização, descontos, totais, inspeção, diagnóstico e assinaturas.
 
 ### Etapa 4 — Entrada, diagnóstico e execução
 
@@ -107,7 +107,7 @@ Implementados o serviço de domínio, consumo transacional de peças, tabelas da
 
 **Etapas 5 a 7 — concluídas:** a migração 12 e `OperationsService` adicionaram agenda com conflito por mecânico/baia, confirmação, reagendamento, no-show, conversão em OS, termo de entrega, conta a receber idempotente, garantias, lembretes, histórico por veículo e `/api/metrics`. Foram adicionados testes unitários de conflito, conversão, entrega, garantia e lembrete. A suíte final desta etapa passou com 22 testes.
 
-**Pendências deliberadamente mantidas para uma próxima iteração:** impressão A4 da OS com itens/autorização, tela frontend dedicada para agenda/indicadores/adicionais, notificações de lembretes, testes físicos em Windows/Ubuntu e testes de interrupção/restauração em máquinas reais. Os contratos novos estão disponíveis na API e documentados no README do backend.
+**Pendências deliberadamente mantidas para uma próxima iteração:** tela frontend dedicada para agenda/indicadores/adicionais, notificações de lembretes, testes físicos em Windows/Ubuntu, salvamento visual de uma OS como PDF e testes de interrupção/restauração em máquinas reais. A impressão A4 persistida foi concluída posteriormente; os contratos novos estão disponíveis na API e documentados no README do backend.
 
 **Iteração seguinte — backend concluído:** migrações 13 e 14, conversão idempotente de legados, aprovação obrigatória, autorização de serviços adicionais, condição completa do veículo, apontamento de tempo e indicadores de margem/conversão/produtividade. A suíte passou com 24 testes.
 
@@ -155,3 +155,12 @@ Implementados o serviço de domínio, consumo transacional de peças, tabelas da
 - [x] Achado corrigido: o conferente podia aprovar a própria sessão. O backend rejeita autoaprovação/autorrejeição e o Electron oculta essas ações.
 - [x] Achado corrigido: o frontend alterava visualmente o saldo ao salvar rascunho. O saldo permanece inalterado até a aprovação.
 - [ ] Validação em máquinas físicas Windows e Ubuntu permanece como atividade operacional de implantação, não reproduzível neste ambiente.
+
+### Atualização de execução — 2026-12-22
+
+- [x] Criação de OS pelo Electron substituída pelo `POST /api/work-orders`, com cliente, veículo, serviços e produtos persistentes.
+- [x] Teste de rollback para estoque insuficiente adicionado; suíte final aprovada com 36 testes.
+- [x] Smoke test do Electron com Xvfb executado; backend iniciado pelo Electron e `/api/health` respondeu com `ok: true`, `schema: 18` e `databaseSchema: 21`.
+- [x] Empacotamento Linux/AppImage ajustado para usar a arquitetura nativa do host.
+- [x] Plano de auditoria e correção sincronizado com `origin/main`.
+- [ ] Validar instalação física Windows/Ubuntu e salvar uma OS real em PDF pelo diálogo nativo.
